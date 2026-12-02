@@ -642,9 +642,21 @@ Call an **allowlisted** bespoke model method (for logic that is not plain CRUD).
   - `bpm.process.get_builder_reference(model_name)`
   - `bpm.process.validate_bpmn_xml(xml_str, model_name=None)`
   - `bpm.process.create_draft_process_from_spec(spec)`
+  - `ir.ui.menu.fennek_find`, `fennek_describe_screen`, `fennek_show_me`, `fennek_log_lookup`
+  - `foxlogik.dashboard.metric.get_catalog()`
+  - `foxlogik.dashboard.metric.get_values(keys, filters_dict)`
+  - `foxlogik.dashboard.metric.get_rows(key, filters_dict, limit=80, order=None)`
+  - `foxlogik.dashboard.metric.get_drill(key, filters_dict, point=None)`
+
+  The four dashboard methods are read-only and run as the acting user (`ODOO_ACT_AS_UID` or
+  `user_id`). Their arguments are checked before the call (`METHOD_ARG_VALIDATORS`):
+  `keys` is a list of metric keys, `key` a non-empty string, `limit` 1-500, `order` a string,
+  `point` an object, and `filters_dict` an object with only `company_id` (int),
+  `date_from` / `date_to` (`YYYY-MM-DD`), `partner_ids` (list of int) and `options` (object).
 
 To expose another method, add its `(model, method)` to `METHOD_CALL_ALLOWLIST` (and an entry in
-`METHOD_REQUIRED_OPERATION` for the access-control operation it needs).
+`METHOD_REQUIRED_OPERATION` for the access-control operation it needs, and optionally a
+`METHOD_ARG_VALIDATORS` entry to check its arguments before the call).
 
 ### User Security Context
 
