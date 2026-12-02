@@ -7,8 +7,8 @@ actions like creating, updating, or deleting records.
 
 import json
 import re
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime
+from typing import Any, Callable, Dict, List, Optional
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
@@ -72,6 +72,15 @@ METHOD_CALL_ALLOWLIST: Dict[str, set] = {
         "fennek_show_me",
         "fennek_log_lookup",
     },
+    # Dashboard figures (Foxlogik module foxlogik_dashboard_metric). All four
+    # are read-only @api.model methods; with ODOO_ACT_AS_UID / user_id they run
+    # as that user, so groups, access rights and record rules apply.
+    "foxlogik.dashboard.metric": {
+        "get_catalog",
+        "get_values",
+        "get_rows",
+        "get_drill",
+    },
 }
 
 # Minimum model operation each allowlisted method requires, for access-control
@@ -81,6 +90,129 @@ METHOD_REQUIRED_OPERATION: Dict[tuple, str] = {
     ("bpm.process", "validate_bpmn_xml"): "read",
     ("bpm.process", "get_builder_reference"): "read",
     ("bpm.process", "create_draft_process_from_spec"): "create",
+    ("foxlogik.dashboard.metric", "get_catalog"): "read",
+    ("foxlogik.dashboard.metric", "get_values"): "read",
+    ("foxlogik.dashboard.metric", "get_rows"): "read",
+    ("foxlogik.dashboard.metric", "get_drill"): "read",
+}
+
+# Keys a dashboard ``filters_dict`` may carry, with the check each value must pass.
+_DASHBOARD_FILTER_KEYS = {
+    "company_id": "a positive integer",
+    "date_from": "a 'YYYY-MM-DD' date string",
+    "date_to": "a 'YYYY-MM-DD' date string",
+    "partner_ids": "a list of positive integers",
+    "options": "an object",
+}
+
+# Largest ``limit`` get_rows accepts: a list for a chat answer, not an export.
+_DASHBOARD_ROWS_MAX_LIMIT = 500
+
+
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _check_dashboard_filters(filters: Any) -> None:
+    """Reject a dashboard ``filters_dict`` the server could only fail on."""
+    if filters is None:
+        return
+    if not isinstance(filters, dict):
+        raise ValidationError(f"'filters_dict' must be an object (got {type(filters).__name__})")
+    unknown = sorted(set(filters) - set(_DASHBOARD_FILTER_KEYS))
+    if unknown:
+        raise ValidationError(
+            f"'filters_dict' has unknown keys {unknown}; allowed: {sorted(_DASHBOARD_FILTER_KEYS)}"
+        )
+    for key, value in filters.items():
+        if value is None:
+            continue
+        if key == "company_id":
+            ok = _is_positive_int(value)
+        elif key in ("date_from", "date_to"):
+            ok = isinstance(value, str)
+            if ok:
+                try:
+                    ok = date.fromisoformat(value).isoformat() == value
+                except ValueError:
+                    ok = False
+        elif key == "partner_ids":
+            ok = isinstance(value, list) and all(_is_positive_int(v) for v in value)
+        else:  # options
+            ok = isinstance(value, dict)
+        if not ok:
+            raise ValidationError(
+                f"'filters_dict.{key}' must be {_DASHBOARD_FILTER_KEYS[key]} (got {value!r})"
+            )
+
+
+def _bind_dashboard_args(
+    method: str, args: List[Any], kwargs: Dict[str, Any], params: List[str]
+) -> Dict[str, Any]:
+    """Map positional + keyword args onto ``params`` the way Python would."""
+    if len(args) > len(params):
+        raise ValidationError(
+            f"{method}() takes at most {len(params)} arguments ({', '.join(params)}), "
+            f"got {len(args)}"
+        )
+    bound = dict(zip(params[: len(args)], args, strict=True))
+    for name, value in kwargs.items():
+        if name not in params:
+            raise ValidationError(
+                f"{method}() got an unexpected argument '{name}'; allowed: {params}"
+            )
+        if name in bound:
+            raise ValidationError(f"{method}() got argument '{name}' twice")
+        bound[name] = value
+    return bound
+
+
+def _check_metric_key(method: str, key: Any) -> None:
+    if not isinstance(key, str) or not key:
+        raise ValidationError(f"{method}(): 'key' must be a non-empty string (got {key!r})")
+
+
+def _validate_dashboard_metric_args(method: str, args: List[Any], kwargs: Dict[str, Any]) -> None:
+    """Check foxlogik.dashboard.metric call arguments before they reach Odoo."""
+    if method == "get_catalog":
+        _bind_dashboard_args(method, args, kwargs, [])
+    elif method == "get_values":
+        bound = _bind_dashboard_args(method, args, kwargs, ["keys", "filters_dict"])
+        keys = bound.get("keys")
+        if not isinstance(keys, list) or not all(isinstance(k, str) and k for k in keys):
+            raise ValidationError(
+                f"get_values(): 'keys' must be a list of metric key strings (got {keys!r})"
+            )
+        _check_dashboard_filters(bound.get("filters_dict"))
+    elif method == "get_rows":
+        bound = _bind_dashboard_args(
+            method, args, kwargs, ["key", "filters_dict", "limit", "order"]
+        )
+        _check_metric_key(method, bound.get("key"))
+        _check_dashboard_filters(bound.get("filters_dict"))
+        limit = bound.get("limit")
+        if limit is not None and not (
+            _is_positive_int(limit) and limit <= _DASHBOARD_ROWS_MAX_LIMIT
+        ):
+            raise ValidationError(
+                f"get_rows(): 'limit' must be an integer from 1 to "
+                f"{_DASHBOARD_ROWS_MAX_LIMIT} (got {limit!r})"
+            )
+        order = bound.get("order")
+        if order is not None and not isinstance(order, str):
+            raise ValidationError(f"get_rows(): 'order' must be a string (got {order!r})")
+    elif method == "get_drill":
+        bound = _bind_dashboard_args(method, args, kwargs, ["key", "filters_dict", "point"])
+        _check_metric_key(method, bound.get("key"))
+        _check_dashboard_filters(bound.get("filters_dict"))
+        point = bound.get("point")
+        if point is not None and not isinstance(point, dict):
+            raise ValidationError(f"get_drill(): 'point' must be an object (got {point!r})")
+
+
+# Per-model argument checks run after the allowlist gate and before the RPC.
+METHOD_ARG_VALIDATORS: Dict[str, Callable[[str, List[Any], Dict[str, Any]], None]] = {
+    "foxlogik.dashboard.metric": _validate_dashboard_metric_args,
 }
 
 # Compact default attribute set for get_fields — full fields_get output is very
@@ -937,6 +1069,14 @@ class OdooToolHandler:
                 - bpm.process.get_builder_reference(model_name)
                 - bpm.process.validate_bpmn_xml(xml_str, model_name=None)
                 - bpm.process.create_draft_process_from_spec(spec)
+                - ir.ui.menu.fennek_find / fennek_describe_screen /
+                  fennek_show_me / fennek_log_lookup
+                - foxlogik.dashboard.metric.get_catalog()
+                - foxlogik.dashboard.metric.get_values(keys, filters_dict)
+                - foxlogik.dashboard.metric.get_rows(key, filters_dict, limit=80, order=None)
+                - foxlogik.dashboard.metric.get_drill(key, filters_dict, point=None)
+                  (filters_dict: {company_id?, date_from?: 'YYYY-MM-DD',
+                  date_to?, partner_ids?: [int], options?: {}}; read-only)
 
             Args:
                 model: The Odoo model name (e.g. 'bpm.process').
@@ -2126,6 +2266,9 @@ class OdooToolHandler:
 
                 call_args = self._coerce_json(args, default=[], name="args", expect=list)
                 call_kwargs = self._coerce_json(kwargs, default={}, name="kwargs", expect=dict)
+                validator = METHOD_ARG_VALIDATORS.get(model)
+                if validator:
+                    validator(method, call_args, call_kwargs)
 
                 await self._ctx_info(ctx, f"Calling {model}.{method}()...")
 
