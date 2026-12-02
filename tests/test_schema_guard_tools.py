@@ -14,6 +14,8 @@ from mcp_server_odoo.error_handling import ValidationError
 from mcp_server_odoo.error_sanitizer import ErrorSanitizer
 from mcp_server_odoo.tools import OdooToolHandler
 
+from .test_schema_guard import TASK_FIELDS
+
 # Verbatim shape of a captured production failure: paths and line numbers already
 # stripped by the sanitizer, forty frames of context, one useful line at the end.
 XMLRPC_DUMP = """Failed to execute search_read on daily_construction.report:
@@ -155,6 +157,106 @@ class TestSearchGuards:
         )
         assert result["total"] == 0
         handler.connection.search_count.assert_called_once()
+
+
+class TestFieldUsageGuards:
+    """Fields that exist but cannot be searched, grouped or aggregated."""
+
+    @pytest.mark.asyncio
+    async def test_unsearchable_domain_field_rejected_before_rpc(self, handler):
+        # Odoo 17 would log an ERROR and drop the leaf, returning every record.
+        handler.connection.is_authenticated = True
+        handler.connection.fields_get.return_value = TASK_FIELDS
+        await _assert_rejected(
+            handler,
+            domain=[["display_name", "ilike", "Pump"]],
+            expected="filter on name (Title)",
+            model="project.task",
+        )
+        handler.connection.search_count.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_searchable_computed_field_allowed(self, handler):
+        handler.connection.is_authenticated = True
+        handler.connection.fields_get.return_value = TASK_FIELDS
+        handler.connection.search_count.return_value = 0
+        handler.connection.search.return_value = []
+        result = await handler._handle_search_tool(
+            "project.task", [["is_closed", "=", False]], ["id", "name"], 10, 0, None
+        )
+        assert result["total"] == 0
+        handler.connection.search_count.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_reading_a_computed_field_is_still_fine(self, handler):
+        # The guard is about filtering. Reading the value is the suggested way out.
+        handler.connection.is_authenticated = True
+        handler.connection.fields_get.return_value = TASK_FIELDS
+        handler.connection.search_count.return_value = 0
+        handler.connection.search.return_value = []
+        await handler._handle_search_tool(
+            "project.task", [["stage_id", "=", 3]], ["agent_lane_count"], 10, 0, None
+        )
+        handler.connection.search_count.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_pinned_user_schema_is_fetched_with_every_attribute(self, handler):
+        # searchable and store are only in fields_get when no attribute list
+        # narrows it, so the guard's schema fetch must not pass one.
+        handler.connection.is_authenticated = True
+        handler.connection.execute_kw_as_user.return_value = TASK_FIELDS
+        with pytest.raises(ValidationError, match="'agent_lane_count' on project.task"):
+            await handler._handle_search_tool(
+                "project.task", [["agent_lane_count", ">", 0]], None, 10, 0, None, user_id=7
+            )
+        handler.connection.execute_kw_as_user.assert_called_once_with(
+            7, "project.task", "fields_get", [], {}
+        )
+
+    @pytest.mark.asyncio
+    async def test_fails_open_when_schema_unreadable(self, handler):
+        handler.connection.is_authenticated = True
+        handler.connection.fields_get.side_effect = RuntimeError("fields_get refused")
+        handler.connection.search_count.return_value = 0
+        handler.connection.search.return_value = []
+        await handler._handle_search_tool(
+            "project.task", [["display_name", "ilike", "Pump"]], ["id"], 10, 0, None
+        )
+        handler.connection.search_count.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_groupby_on_computed_rejected_before_read_group(self, handler):
+        handler.connection.is_authenticated = True
+        handler.connection.fields_get.return_value = TASK_FIELDS
+        with pytest.raises(ValidationError) as excinfo:
+            await _aggregate(handler, groupby=["agent_lane_count"])
+        message = str(excinfo.value)
+        assert "cannot be grouped by" in message
+        handler.connection.execute_kw.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_aggregate_on_computed_rejected_before_read_group(self, handler):
+        handler.connection.is_authenticated = True
+        handler.connection.fields_get.return_value = TASK_FIELDS
+        with pytest.raises(ValidationError, match="cannot be aggregated"):
+            await _aggregate(handler, groupby=["stage_id"], aggregates=["agent_lane_count:sum"])
+        handler.connection.execute_kw.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_aggregate_domain_on_unsearchable_rejected(self, handler):
+        handler.connection.is_authenticated = True
+        handler.connection.fields_get.return_value = TASK_FIELDS
+        with pytest.raises(ValidationError, match="cannot be filtered"):
+            await _aggregate(
+                handler, groupby=["stage_id"], domain=[["display_name", "ilike", "Pump"]]
+            )
+        handler.connection.execute_kw.assert_not_called()
+
+
+async def _aggregate(handler, groupby=None, aggregates=None, domain=None):
+    return await handler._handle_aggregate_records_tool(
+        "project.task", groupby, aggregates, domain, None, None, 0
+    )
 
 
 async def _assert_rejected(handler, domain, expected, model="mail.message"):

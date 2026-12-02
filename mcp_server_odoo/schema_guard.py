@@ -11,6 +11,11 @@ with ``ValueError: not enough values to unpack``. Neither says what the caller
 should have written, so a caller that guessed once guesses again. Every message
 raised here names the offending value and the nearest real alternative.
 
+Unknown fields are not the only bad name. A field that exists but has no
+column (computed or related, not stored) cannot be filtered unless it has a
+search method, and cannot be grouped or aggregated at all. Odoo drops such a
+filter silently, which is worse than an error, so those are refused here too.
+
 Repair versus reject
 --------------------
 Two malformed shapes are repaired silently because the intent is unambiguous:
@@ -282,6 +287,123 @@ def validate_fields(
         + " ".join(lines)
         + f" Call get_fields('{model}') for the full list."
     )
+
+
+def is_groupable(definition: Any) -> Optional[bool]:
+    """Whether ``read_group`` can turn the field into SQL; None when unsure.
+
+    Odoo 18+ answers directly with ``groupable``. Odoo 16 and 17 need a stored
+    field, with one exception: a field inherited through ``_inherits`` is not
+    stored on this model but reads its parent's column, so grouping works.
+    Those versions give no direct tell for it, but mark it ``sortable`` when the
+    parent column exists, and a non-stored field is sortable for no other
+    reason. An inherited many2many has no column to sort on, so a non-stored
+    related many2many is let through rather than guessed at. A one2many has no
+    column of its own, stored or not, so it is left to Odoo and never suggested.
+    """
+    if not isinstance(definition, dict):
+        return None
+    if "groupable" in definition:
+        return bool(definition["groupable"])
+    store = definition.get("store")
+    if store is None or definition.get("type") == "one2many":
+        return None
+    if store or definition.get("sortable"):
+        return True
+    if definition.get("type") == "many2many" and definition.get("related"):
+        return None
+    return False
+
+
+def _not_stored(definition: Dict[str, Any]) -> str:
+    if definition.get("store") is not False:
+        # Odoo 18+ can say groupable: False for a stored field, e.g. a one2many.
+        return f"a {definition.get('type', 'stored')} field with no column of its own"
+    related = definition.get("related")
+    if related:
+        return f"a related field ({related}) that is not stored"
+    return "computed and not stored"
+
+
+def validate_field_usage(
+    model: str,
+    field_defs: Optional[Dict[str, Any]],
+    filtered: Sequence[str] = (),
+    grouped: Sequence[str] = (),
+    aggregated: Sequence[str] = (),
+) -> None:
+    """Raise if a field is used in a way Odoo cannot carry out.
+
+    Odoo answers each of these badly. A domain leaf on a field that is neither
+    stored nor given a search method is dropped with an ERROR in the server log,
+    so the caller gets unfiltered results and believes they were filtered. A
+    groupby or aggregate on a non-stored field fails with "Cannot convert field
+    X to SQL", which does not say what to use instead.
+
+    Only the first segment of a dotted path is checked, as in
+    :func:`validate_fields`. Unknown fields are that function's business and
+    are skipped here. Fails open when *field_defs* is empty or a definition
+    lacks the attribute that decides the question.
+    """
+    if not isinstance(field_defs, dict) or not field_defs:
+        return
+
+    def definition_of(name: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(name, str) or name in ALWAYS_VALID_FIELDS:
+            return None
+        definition = field_defs.get(name.split(".", 1)[0])
+        return definition if isinstance(definition, dict) else None
+
+    def alternatives(name: str, usable) -> str:
+        candidates = {
+            field: definition
+            for field, definition in field_defs.items()
+            if isinstance(definition, dict) and usable(definition)
+        }
+        matches = suggest_fields(name.split(".", 1)[0], candidates)
+        return ", ".join(describe_field(m, field_defs) for m in matches)
+
+    def searchable(definition: Dict[str, Any]) -> bool:
+        return definition.get("searchable") is True
+
+    def groupable(definition: Dict[str, Any]) -> bool:
+        return is_groupable(definition) is True
+
+    lines = []
+    for name in filtered:
+        definition = definition_of(name)
+        if definition is None or definition.get("searchable") is not False:
+            continue
+        others = alternatives(name, searchable)
+        lines.append(
+            f"'{name}' on {model} is {_not_stored(definition)}, so it cannot be filtered: "
+            f"Odoo would ignore the condition and return unfiltered results. Read it with "
+            f"the records and filter them yourself"
+            + (f", or filter on {others} instead." if others else ".")
+        )
+    for name in grouped:
+        definition = definition_of(name)
+        if definition is None or is_groupable(definition) is not False:
+            continue
+        others = alternatives(name, groupable)
+        lines.append(
+            f"'{name}' on {model} is {_not_stored(definition)}, so it cannot be grouped by. "
+            + (f"Group by {others} instead, or read" if others else "Read")
+            + " the records and group them yourself."
+        )
+    for name in aggregated:
+        definition = definition_of(name)
+        if definition is None or is_groupable(definition) is not False:
+            continue
+        others = alternatives(name, groupable)
+        lines.append(
+            f"'{name}' on {model} is {_not_stored(definition)}, so it cannot be aggregated. "
+            f"Read it with the records and total it yourself"
+            + (f", or aggregate {others} instead." if others else ".")
+        )
+
+    if lines:
+        raise SchemaGuardError(" ".join(lines))
 
 
 def validate_model(model: str, known_models: Optional[Iterable[str]]) -> None:

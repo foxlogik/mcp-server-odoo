@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Act-as-uid session pinning** (`ODOO_ACT_AS_UID`): when set to a positive user id, every tool call is clamped to that user via `res.users.mcp_execute_as_user` — a model-supplied `user_id` is ignored (logged). Startup logs `act-as-uid pinning ACTIVE` so deployments are verifiable; version bumped to 0.6.0 for the same reason.
 
 ### Fixed
+- **Filters, groupings and aggregates on non-stored fields are refused locally**: `search_records` and `aggregate_records` already refused unknown fields; they now also refuse a domain leaf on a field that is neither stored nor searchable (Odoo 17 logs "Non-stored field X cannot be searched." at ERROR and drops the leaf, so the caller got unfiltered results), and a groupby or aggregate on a non-stored field (Odoo answers "Cannot convert field X to SQL"). The message says to read the field and filter, group or total the results yourself, and names the closest field Odoo can use. Fields inherited through `_inherits` stay groupable; the check fails open when the schema cannot be read. `get_fields` now returns `searchable` by default.
 - **Smart default fields in pinned sessions**: field selection for `search_records`/`get_record` derived from the admin connection's `fields_get`, so it could pick `groups=`-protected fields the pinned user cannot read — the explicit read then raised AccessError and failed the whole call. Selection now uses the effective user's `fields_get`, dropping protected fields automatically.
 
 ### Security
