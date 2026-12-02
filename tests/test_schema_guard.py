@@ -13,9 +13,11 @@ import pytest
 
 from mcp_server_odoo.schema_guard import (
     SchemaGuardError,
+    is_groupable,
     normalize_domain,
     suggest,
     suggest_fields,
+    validate_field_usage,
     validate_fields,
     validate_model,
 )
@@ -158,6 +160,182 @@ class TestValidateFields:
 
     def test_all_sentinel_allowed(self):
         validate_fields("daily_construction.report", ["__all__"], DCR_REPORT_FIELDS)
+
+
+def field_def(label, field_type, stored, searchable=None, sortable=None, **extra):
+    """One fields_get entry as Odoo 17 returns it, trimmed to what the guards read."""
+    return {
+        "string": label,
+        "type": field_type,
+        "store": stored,
+        "searchable": stored if searchable is None else searchable,
+        "sortable": stored if sortable is None else sortable,
+        **extra,
+    }
+
+
+# The computed fields are the ones that reached GlitchTip from agent traffic.
+TASK_FIELDS = {
+    "id": field_def("ID", "integer", True),
+    "name": field_def("Title", "char", True),
+    "display_name": field_def("Display Name", "char", False),
+    "agent_lane_count": field_def("Agent Lanes", "integer", False),
+    "agent_lane_ids": field_def("Agent Lanes", "one2many", True, sortable=False),
+    "stage_id": field_def("Stage", "many2one", True),
+    "partner_id": field_def("Customer", "many2one", True),
+    # Computed, not stored, but with a search method: filtering works.
+    "is_closed": field_def("Closed State", "boolean", False, searchable=True),
+    # Related, not stored: searchable through the related path, never groupable.
+    "partner_email": field_def("Email", "char", False, searchable=True, related="partner_id.email"),
+    "allocated_hours": field_def("Allocated Hours", "float", True),
+}
+
+CONTACT_PERSON_FIELDS = {
+    "email": field_def("Email", "char", True),
+    "best_email": field_def("Best Email", "char", False),
+}
+
+
+class TestIsGroupable:
+    def test_stored(self):
+        assert is_groupable({"store": True}) is True
+
+    def test_computed_not_stored(self):
+        assert is_groupable(TASK_FIELDS["agent_lane_count"]) is False
+
+    def test_related_not_stored(self):
+        assert is_groupable(TASK_FIELDS["partner_email"]) is False
+
+    def test_inherited_column_is_groupable(self):
+        # product.product.categ_id: not stored here, read from product.template.
+        definition = field_def(
+            "Category", "many2one", False, sortable=True, related="product_tmpl_id.categ_id"
+        )
+        assert is_groupable(definition) is True
+
+    def test_related_many2many_not_guessed(self):
+        # Could be an _inherits many2many (groupable) or a plain related one (not).
+        definition = field_def("Tags", "many2many", False, related="partner_id.category_id")
+        assert is_groupable(definition) is None
+
+    def test_odoo18_groupable_attribute_wins(self):
+        assert is_groupable({"store": False, "groupable": True}) is True
+        assert is_groupable({"store": True, "groupable": False}) is False
+
+    def test_unknown_without_store(self):
+        assert is_groupable({"type": "char"}) is None
+        assert is_groupable(None) is None
+
+
+class TestValidateFieldUsage:
+    def test_stored_and_searchable_fields_pass(self):
+        validate_field_usage(
+            "project.task",
+            TASK_FIELDS,
+            filtered=["name", "stage_id", "is_closed", "partner_email", "id"],
+            grouped=["stage_id", "partner_id"],
+            aggregated=["allocated_hours", "id"],
+        )
+
+    def test_unsearchable_filter_rejected_with_alternative(self):
+        with pytest.raises(SchemaGuardError) as excinfo:
+            validate_field_usage("project.task", TASK_FIELDS, filtered=["display_name"])
+        message = str(excinfo.value)
+        assert "'display_name' on project.task is computed and not stored" in message
+        assert "cannot be filtered" in message
+        assert "unfiltered results" in message
+        assert "filter them yourself" in message
+        assert "filter on name (Title)" in message
+
+    def test_unsearchable_count_points_at_the_lines_it_counts(self):
+        with pytest.raises(SchemaGuardError) as excinfo:
+            validate_field_usage("project.task", TASK_FIELDS, filtered=["agent_lane_count"])
+        message = str(excinfo.value)
+        assert "'agent_lane_count' on project.task is computed and not stored" in message
+        # agent_lane_ids is a real, searchable neighbour: ["agent_lane_ids", "!=", False].
+        assert "agent_lane_ids (Agent Lanes)" in message
+
+    def test_dotted_path_checked_on_root(self):
+        with pytest.raises(SchemaGuardError, match="'best_email.id' on foxlogik.contact.person"):
+            validate_field_usage(
+                "foxlogik.contact.person", CONTACT_PERSON_FIELDS, filtered=["best_email.id"]
+            )
+        validate_field_usage("project.task", TASK_FIELDS, filtered=["partner_id.email"])
+
+    def test_best_email_suggests_email(self):
+        with pytest.raises(SchemaGuardError, match=r"filter on email \(Email\)"):
+            validate_field_usage(
+                "foxlogik.contact.person", CONTACT_PERSON_FIELDS, filtered=["best_email"]
+            )
+
+    def test_groupby_on_computed_rejected(self):
+        with pytest.raises(SchemaGuardError) as excinfo:
+            validate_field_usage("project.task", TASK_FIELDS, grouped=["agent_lane_count"])
+        message = str(excinfo.value)
+        assert "cannot be grouped by" in message
+        assert "group them yourself" in message
+        # A one2many cannot be grouped by either, so it is no alternative.
+        assert "agent_lane_ids" not in message
+
+    def test_one2many_left_to_odoo(self):
+        validate_field_usage("project.task", TASK_FIELDS, grouped=["agent_lane_ids"])
+        assert is_groupable(TASK_FIELDS["agent_lane_ids"]) is None
+
+    def test_groupby_on_searchable_computed_still_rejected(self):
+        # A search method makes a filter work; it does not give read_group a column.
+        with pytest.raises(SchemaGuardError, match="'is_closed' on project.task is computed"):
+            validate_field_usage("project.task", TASK_FIELDS, grouped=["is_closed"])
+
+    def test_groupby_on_related_names_the_path(self):
+        with pytest.raises(SchemaGuardError) as excinfo:
+            validate_field_usage("project.task", TASK_FIELDS, grouped=["partner_email"])
+        assert "a related field (partner_id.email) that is not stored" in str(excinfo.value)
+
+    def test_odoo18_stored_but_ungroupable_is_not_called_computed(self):
+        fields = {"line_ids": {"type": "one2many", "store": True, "groupable": False}}
+        with pytest.raises(SchemaGuardError) as excinfo:
+            validate_field_usage("sale.order", fields, grouped=["line_ids"])
+        message = str(excinfo.value)
+        assert "a one2many field with no column of its own" in message
+        assert "computed" not in message
+
+    def test_aggregate_on_computed_rejected(self):
+        with pytest.raises(SchemaGuardError) as excinfo:
+            validate_field_usage("project.task", TASK_FIELDS, aggregated=["agent_lane_count"])
+        message = str(excinfo.value)
+        assert "cannot be aggregated" in message
+        assert "total it yourself" in message
+
+    def test_every_problem_reported_at_once(self):
+        with pytest.raises(SchemaGuardError) as excinfo:
+            validate_field_usage(
+                "project.task",
+                TASK_FIELDS,
+                filtered=["display_name"],
+                grouped=["agent_lane_count"],
+                aggregated=["agent_lane_count"],
+            )
+        message = str(excinfo.value)
+        assert "cannot be filtered" in message
+        assert "cannot be grouped by" in message
+        assert "cannot be aggregated" in message
+
+    def test_unknown_fields_left_to_validate_fields(self):
+        validate_field_usage("project.task", TASK_FIELDS, filtered=["nope"], grouped=["nope"])
+
+    def test_fails_open_without_schema(self):
+        validate_field_usage("project.task", None, filtered=["display_name"])
+        validate_field_usage("project.task", {}, grouped=["display_name"])
+
+    def test_fails_open_without_attributes(self):
+        # A fields_get answered with a narrow attribute list says nothing about use.
+        validate_field_usage(
+            "project.task",
+            {"display_name": {"type": "char", "string": "Display Name"}},
+            filtered=["display_name"],
+            grouped=["display_name"],
+            aggregated=["display_name"],
+        )
 
 
 class TestValidateModel:

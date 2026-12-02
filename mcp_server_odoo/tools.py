@@ -26,6 +26,7 @@ from .schema_guard import (
     SchemaGuardError,
     domain_field_names,
     normalize_domain,
+    validate_field_usage,
     validate_fields,
 )
 from .schemas import (
@@ -93,6 +94,9 @@ DEFAULT_FIELD_ATTRIBUTES = [
     "selection",
     "help",
     "store",
+    # Not stored but searchable means filtering works (the field has a search
+    # method); not stored and not searchable means Odoo drops the filter.
+    "searchable",
 ]
 
 # Aggregate functions that need a specific field type. Odoo checks only the
@@ -225,17 +229,25 @@ class OdooToolHandler:
         requested: Optional[List[str]],
         user_id: Optional[int] = None,
         context: str = "fields",
-        extra: Optional[List[str]] = None,
+        filtered: Optional[List[str]] = None,
+        grouped: Optional[List[str]] = None,
+        aggregated: Optional[List[str]] = None,
     ) -> None:
-        """Reject unknown field names before the RPC, naming the closest real ones."""
-        names = list(requested or [])
-        if extra:
-            names += extra
+        """Reject unknown field names before the RPC, naming the closest real ones.
+
+        ``filtered``, ``grouped`` and ``aggregated`` are checked for existence
+        too, and also for whether Odoo can search, group or aggregate them.
+        """
+        filtered, grouped, aggregated = filtered or [], grouped or [], aggregated or []
+        names = list(requested or []) + grouped + aggregated + filtered
         if not names:
             return
         schema = self._schema_for(model, user_id=user_id)
         try:
             validate_fields(model, names, schema, context=context)
+            validate_field_usage(
+                model, schema, filtered=filtered, grouped=grouped, aggregated=aggregated
+            )
         except SchemaGuardError as e:
             raise ValidationError(str(e)) from e
 
@@ -1247,7 +1259,7 @@ class OdooToolHandler:
                     model,
                     parsed_fields if isinstance(parsed_fields, list) else None,
                     user_id=user_id,
-                    extra=domain_field_names(parsed_domain),
+                    filtered=domain_field_names(parsed_domain),
                 )
 
                 # Set defaults
@@ -2349,11 +2361,12 @@ class OdooToolHandler:
                 parsed_domain = self._guard_domain(model, self._parse_domain_input(domain))
                 self._guard_fields(
                     model,
-                    [g.split(":", 1)[0] for g in groupby_list],
+                    None,
                     user_id=user_id,
                     context="groupby fields",
-                    extra=[a.split(":", 1)[0] for a in effective_aggregates if a != "__count"]
-                    + domain_field_names(parsed_domain),
+                    grouped=[g.split(":", 1)[0] for g in groupby_list],
+                    aggregated=[a.split(":", 1)[0] for a in effective_aggregates if a != "__count"],
+                    filtered=domain_field_names(parsed_domain),
                 )
                 self._check_aggregate_types(model, effective_aggregates, user_id=user_id)
 
