@@ -16,6 +16,7 @@ from .error_handling import (
     ErrorContext,
     error_handler,
 )
+from .fennek_policy import FENNEK_TOOLS
 from .logging_config import get_logger, logging_config, perf_logger
 from .odoo_connection import OdooConnection, OdooConnectionError
 from .performance import PerformanceManager
@@ -131,8 +132,7 @@ class OdooMCPServer:
                 # line to confirm the running build enforces act-as-uid pinning.
                 if self.config.is_user_pinned:
                     logger.info(
-                        "act-as-uid pinning ACTIVE: all tool calls execute as "
-                        "uid=%s (server v%s)",
+                        "act-as-uid pinning ACTIVE: all tool calls execute as uid=%s (server v%s)",
                         self.config.act_as_uid,
                         SERVER_VERSION,
                     )
@@ -213,6 +213,15 @@ class OdooMCPServer:
                 self.app, self.connection, self.access_controller, self.config
             )
             logger.info("Registered MCP tools")
+        if self.config.fennek:
+            # Last line of defence: whatever path registered it, a tool outside
+            # the Fennek list must not be live in a Fennek run.
+            extra = {t.name for t in self.app._tool_manager.list_tools()} - FENNEK_TOOLS
+            if extra:
+                raise ConfigurationError(
+                    f"Fennek run refused: tools outside the Fennek list are registered: "
+                    f"{sorted(extra)}"
+                )
 
     async def run_stdio(self):
         """Run the server using stdio transport."""

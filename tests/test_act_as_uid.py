@@ -78,9 +78,7 @@ class TestEffectiveUserId:
         app.tool = Mock(side_effect=lambda **kwargs: lambda func: func)
         connection = Mock()
         connection.is_authenticated = True
-        return OdooToolHandler(
-            app, connection, Mock(), _make_config(act_as_uid=act_as_uid)
-        )
+        return OdooToolHandler(app, connection, Mock(), _make_config(act_as_uid=act_as_uid))
 
     def test_unpinned_passes_user_id_through(self):
         handler = self._handler(act_as_uid=None)
@@ -340,13 +338,34 @@ class TestFennekServer:
         from mcp_server_odoo.server import OdooMCPServer
 
         server = OdooMCPServer(config=_fennek_config())
-        with patch("mcp_server_odoo.server.OdooConnection"), patch(
-            "mcp_server_odoo.server.AccessController"
+        with (
+            patch("mcp_server_odoo.server.OdooConnection"),
+            patch("mcp_server_odoo.server.AccessController"),
         ):
             async with server._odoo_lifespan(server.app):
                 assert await _tool_names(server.app) == set(FENNEK_TOOLS)
                 assert await server.app.list_resource_templates() == []
                 assert await server.app.list_resources() == []
+
+    async def test_startup_refused_when_a_tool_outside_the_fennek_list_is_live(self):
+        # A tool registered on the app outside the filtered path must not
+        # quietly reach a Fennek run: startup is refused instead.
+        from mcp_server_odoo.error_handling import ConfigurationError
+        from mcp_server_odoo.server import OdooMCPServer
+
+        server = OdooMCPServer(config=_fennek_config())
+
+        @server.app.tool()
+        def create_record() -> str:
+            return "x"
+
+        with (
+            patch("mcp_server_odoo.server.OdooConnection"),
+            patch("mcp_server_odoo.server.AccessController"),
+        ):
+            with pytest.raises(ConfigurationError, match="create_record"):
+                async with server._odoo_lifespan(server.app):
+                    pass
 
 
 class TestFennekSelfCheck:
