@@ -101,7 +101,7 @@ class TestExceptionTail:
         assert len(sanitized) < 120
 
     def test_mappings_still_apply_to_the_tail(self):
-        dump = 'file, in dispatch_rpc\nValueError: Invalid field \'date\' in leaf'
+        dump = "file, in dispatch_rpc\nValueError: Invalid field 'date' in leaf"
         sanitized = ErrorSanitizer.sanitize_message(dump)
         assert "Invalid field 'date' in search criteria" == sanitized
 

@@ -200,7 +200,7 @@ class TestNewlineFreeAndPsycopgTails:
     def test_dotted_psycopg_type_is_recognised_with_newlines_too(self):
         assert ErrorSanitizer.extract_exception_tail(
             'Traceback (most recent call last):\n  File "x.py", line 1\n'
-            "psycopg2.errors.NotNullViolation: null value in column \"name\""
+            'psycopg2.errors.NotNullViolation: null value in column "name"'
         ) == 'NotNullViolation: null value in column "name"'
 
     def test_last_exception_wins_when_several_appear(self):
