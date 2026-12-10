@@ -619,10 +619,15 @@ class TestFennekLiveSender:
 
     @pytest.mark.asyncio
     async def test_denied_model_metadata(self, live):
-        app, _, _ = live
+        app, _, connection = live
         model = os.getenv("FENNEK_TEST_DENIED_MODEL", "ir.config_parameter")
+        privileged = _privileged_uid()
+        # Control: the model exists and the privileged user may read it.
+        assert connection.execute_kw_as_user(
+            privileged, model, "check_access_rights", ["read"], {"raise_exception": False}
+        )
         with pytest.raises(Exception, match="Access denied"):
-            await app.call_tool("get_fields", {"model": model, "user_id": _privileged_uid()})
+            await app.call_tool("get_fields", {"model": model, "user_id": privileged})
 
     @pytest.mark.asyncio
     async def test_grouped_field_hidden(self, live):
@@ -677,8 +682,11 @@ class TestFennekLiveSender:
         if not menu_id.isdigit():
             pytest.skip("FENNEK_TEST_HIDDEN_MENU not set")
         app, _, connection = live
-        # Control: the service account sees the menu, so it exists.
-        assert connection.read("ir.ui.menu", [int(menu_id)], ["name"])
+        # Control: the menu exists, and it is hidden from the sender by a
+        # group they lack (not by an unreadable action).
+        [menu] = connection.read("ir.ui.menu", [int(menu_id)], ["name", "groups_id"])
+        [sender] = connection.read("res.users", [int(_LIVE_SENDER)], ["groups_id"])
+        assert menu["groups_id"] and not set(menu["groups_id"]) & set(sender["groups_id"])
         with pytest.raises(Exception, match="search_records"):
             await app.call_tool(
                 "get_record", {"model": "ir.ui.menu", "record_id": int(menu_id), "fields": ["name"]}
