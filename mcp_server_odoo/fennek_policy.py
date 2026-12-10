@@ -55,6 +55,11 @@ FENNEK_TOOLS: FrozenSet[str] = frozenset(
     }
 )
 
+# Models a Fennek run may reach only through search_records and the helpers.
+# Odoo hides menus the sender can not see only when it searches them; a read
+# by id or a read_group returns a hidden menu's name all the same.
+FENNEK_SEARCH_ONLY_MODELS: FrozenSet[str] = frozenset({"ir.ui.menu"})
+
 
 def _is_unsubstituted(raw: str) -> bool:
     return raw.startswith("${") and raw.endswith("}")

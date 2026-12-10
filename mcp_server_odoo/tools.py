@@ -20,7 +20,7 @@ from .error_handling import (
     ValidationError,
 )
 from .error_sanitizer import ErrorSanitizer
-from .fennek_policy import FENNEK_METHOD_CEILING, FENNEK_TOOLS
+from .fennek_policy import FENNEK_METHOD_CEILING, FENNEK_SEARCH_ONLY_MODELS, FENNEK_TOOLS
 from .logging_config import get_logger, perf_logger
 from .odoo_connection import OdooConnection, OdooConnectionError
 from .schema_guard import (
@@ -518,6 +518,14 @@ class OdooToolHandler:
                 user_id, model, "fields_get", [], kwargs
             )
         return self.connection.fields_get(model, attributes=attributes)
+
+    def _refuse_fennek_direct_read(self, model: str) -> None:
+        """A Fennek run reads search-only models (menus) through search alone."""
+        if self.config.fennek and model in FENNEK_SEARCH_ONLY_MODELS:
+            raise ValidationError(
+                f"Read {model} with search_records or the menu helpers; a direct "
+                "read or grouping would show menus the person can not see."
+            )
 
     def _check_sender_can_read(self, model: str, user_id: int) -> None:
         """Refuse field metadata for a model the user may not read.
@@ -1389,6 +1397,7 @@ class OdooToolHandler:
         """Handle get record tool request."""
         try:
             with perf_logger.track_operation("tool_get_record", model=model):
+                self._refuse_fennek_direct_read(model)
                 # Check model access
                 self.access_controller.validate_model_access(model, "read")
                 await self._ctx_info(ctx, f"Getting {model}/{record_id}...")
@@ -2392,6 +2401,7 @@ class OdooToolHandler:
         """Handle aggregate_records tool request."""
         try:
             with perf_logger.track_operation("tool_aggregate_records", model=model):
+                self._refuse_fennek_direct_read(model)
                 # Same gate as search_records: model must be MCP-readable.
                 self.access_controller.validate_model_access(model, "read")
                 await self._ctx_info(ctx, f"Aggregating {model}...")

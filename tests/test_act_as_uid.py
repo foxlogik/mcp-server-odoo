@@ -288,6 +288,62 @@ class TestFennekRegisteredTools:
         ]
         connection.fields_get.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_menu_by_id_refused(self):
+        # Odoo filters menus the sender can not see only on search; a read by
+        # id would return a hidden menu's name.
+        app, _, connection = _fennek_server()
+        connection.execute_kw_as_user.return_value = [{"id": 7, "name": "Payroll"}]
+        with pytest.raises(Exception, match="menu"):
+            await app.call_tool(
+                "get_record", {"model": "ir.ui.menu", "record_id": 7, "fields": ["name"]}
+            )
+        connection.execute_kw_as_user.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_menu_aggregate_refused(self):
+        app, _, connection = _fennek_server()
+        connection.get_major_version.return_value = 17
+        connection.execute_kw_as_user.return_value = [{"name": "Payroll", "__count": 1}]
+        with pytest.raises(Exception, match="menu"):
+            await app.call_tool(
+                "aggregate_records", {"model": "ir.ui.menu", "groupby": ["name"]}
+            )
+        connection.execute_kw_as_user.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_menu_name_search_still_runs_as_sender(self):
+        # search is where Odoo applies the sender's menu visibility.
+        app, _, connection = _fennek_server()
+
+        def as_user(uid, model, method, args, kwargs):
+            return {
+                "search_count": 1,
+                "search": [3],
+                "read": [{"id": 3, "name": "Timesheets"}],
+                "check_access_rights": True,
+            }.get(method, {"name": {"type": "char"}})
+
+        connection.execute_kw_as_user.side_effect = as_user
+        await app.call_tool(
+            "search_records",
+            {"model": "ir.ui.menu", "domain": [["name", "ilike", "time"]], "fields": ["name"]},
+        )
+        methods = [c.args[2] for c in connection.execute_kw_as_user.call_args_list]
+        assert "search" in methods
+
+    @pytest.mark.asyncio
+    async def test_non_fennek_run_may_read_menu_by_id(self):
+        app = FastMCP(name="plain")
+        connection = Mock()
+        connection.is_authenticated = True
+        connection.execute_kw_as_user.return_value = [{"id": 7, "name": "Payroll"}]
+        OdooToolHandler(app, connection, Mock(), _make_config(act_as_uid=SENDER))
+        await app.call_tool(
+            "get_record", {"model": "ir.ui.menu", "record_id": 7, "fields": ["name"]}
+        )
+        assert connection.execute_kw_as_user.called
+
 
 class TestFennekServer:
     def _server(self, connection=None, **overrides):
@@ -380,7 +436,8 @@ class TestFennekSelfCheck:
 # Set FENNEK_TEST_SENDER_UID to a restricted (non-admin) user, plus optionally
 # FENNEK_TEST_DENIED_MODEL (default ir.config_parameter), FENNEK_TEST_GROUPED_FIELD
 # ("model.field" hidden from that user by groups=) and FENNEK_TEST_DENIED_RECORD
-# ("model:id" a record rule hides from them).
+# ("model:id" a record rule hides from them), FENNEK_TEST_HIDDEN_MENU (id of a
+# menu assigned to a group the sender lacks).
 _LIVE_SENDER = os.getenv("FENNEK_TEST_SENDER_UID", "")
 
 
@@ -443,3 +500,23 @@ class TestFennekLiveSender:
                 "get_record",
                 {"model": model, "record_id": int(record_id), "fields": ["id"], "user_id": 2},
             )
+
+    @pytest.mark.asyncio
+    async def test_hidden_menu_not_disclosed(self, live):
+        menu_id = os.getenv("FENNEK_TEST_HIDDEN_MENU", "")
+        if not menu_id.isdigit():
+            pytest.skip("FENNEK_TEST_HIDDEN_MENU not set")
+        app, _, connection = live
+        # Control: the service account sees the menu, so it exists.
+        assert connection.read("ir.ui.menu", [int(menu_id)], ["name"])
+        with pytest.raises(Exception, match="search_records"):
+            await app.call_tool(
+                "get_record", {"model": "ir.ui.menu", "record_id": int(menu_id), "fields": ["name"]}
+            )
+        with pytest.raises(Exception, match="search_records"):
+            await app.call_tool("aggregate_records", {"model": "ir.ui.menu", "groupby": ["name"]})
+        _, found = await app.call_tool(
+            "search_records",
+            {"model": "ir.ui.menu", "domain": [["id", "=", int(menu_id)]], "fields": ["name"]},
+        )
+        assert found["records"] == []
