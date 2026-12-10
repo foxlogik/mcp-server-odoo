@@ -2177,6 +2177,11 @@ class OdooToolHandler:
 
                 call_args = self._coerce_json(args, default=[], name="args", expect=list)
                 call_kwargs = self._coerce_json(kwargs, default={}, name="kwargs", expect=dict)
+                if self.config.fennek and "context" in call_kwargs:
+                    # The proxy merges a caller's context into the call, and
+                    # ir.ui.menu.full_list there switches off Odoo's menu
+                    # visibility filter inside the helpers.
+                    raise ValidationError("A context is not accepted in this chat.")
 
                 await self._ctx_info(ctx, f"Calling {model}.{method}()...")
 

@@ -160,6 +160,29 @@ class TestCallMethodRunPolicy:
         )
 
     @pytest.mark.asyncio
+    async def test_caller_context_refused(self):
+        # ir.ui.menu.full_list in the context switches off Odoo's menu
+        # visibility filter inside the helpers.
+        handler, connection, _ = self._fennek({("ir.ui.menu", "fennek_find")})
+        with pytest.raises(ValidationError, match="context"):
+            await handler._handle_call_method_tool(
+                "ir.ui.menu",
+                "fennek_find",
+                ["payroll"],
+                {"context": {"ir.ui.menu.full_list": True}},
+                user_id=42,
+            )
+        connection.execute_kw_as_user.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_non_fennek_run_may_pass_a_context(self):
+        handler, connection, _ = self._handler()
+        await handler._handle_call_method_tool(
+            "ir.ui.menu", "fennek_find", ["payroll"], {"context": {"lang": "fr_FR"}}, user_id=7
+        )
+        connection.execute_kw_as_user.assert_called_once()
+
+    @pytest.mark.asyncio
     async def test_empty_policy_denies_every_method(self):
         handler, connection, _ = self._fennek(set())
         for method in ("fennek_find", "fennek_describe_screen", "fennek_show_me", "fennek_log_lookup"):
