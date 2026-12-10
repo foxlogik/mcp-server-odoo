@@ -33,6 +33,8 @@ class TestCallMethodTool:
     def mock_config(self):
         config = Mock()
         config.url = "http://localhost:8069"
+        config.fennek = False
+        config.allowed_methods = None
         return config
 
     @pytest.fixture
@@ -119,3 +121,104 @@ class TestCallMethodTool:
             await tool_handler._handle_call_method_tool(
                 "bpm.process", "validate_bpmn_xml", '{"a": 1}', None
             )
+
+
+class TestCallMethodRunPolicy:
+    """ODOO_ALLOWED_METHODS grants and the Fennek ceiling, on exact (model, method) pairs."""
+
+    def _handler(self, fennek=False, allowed_methods=None, act_as_uid=None):
+        from mcp_server_odoo.config import OdooConfig
+
+        app = Mock()
+        app.tool = Mock(side_effect=lambda **kwargs: lambda func: func)
+        connection = Mock()
+        connection.is_authenticated = True
+        access = Mock()
+        config = OdooConfig(
+            url="http://localhost:8069",
+            api_key="k",
+            username="svc",
+            yolo_mode="true",
+            fennek=fennek,
+            allowed_methods=allowed_methods,
+            act_as_uid=act_as_uid,
+        )
+        return OdooToolHandler(app, connection, access, config), connection, access
+
+    def _fennek(self, granted):
+        return self._handler(fennek=True, allowed_methods=frozenset(granted), act_as_uid=42)
+
+    @pytest.mark.asyncio
+    async def test_granted_helper_runs_as_sender(self):
+        handler, connection, _ = self._fennek({("ir.ui.menu", "fennek_find")})
+        connection.execute_kw_as_user.return_value = []
+        await handler._handle_call_method_tool(
+            "ir.ui.menu", "fennek_find", ["timesheet"], None, user_id=42
+        )
+        connection.execute_kw_as_user.assert_called_once_with(
+            42, "ir.ui.menu", "fennek_find", ["timesheet"], {}
+        )
+
+    @pytest.mark.asyncio
+    async def test_empty_policy_denies_every_method(self):
+        handler, connection, _ = self._fennek(set())
+        for method in ("fennek_find", "fennek_describe_screen", "fennek_show_me", "fennek_log_lookup"):
+            with pytest.raises(ValidationError, match="not granted"):
+                await handler._handle_call_method_tool("ir.ui.menu", method, [], None, user_id=42)
+        connection.execute_kw_as_user.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_exact_pair_denial(self):
+        # fennek_find is granted; its sibling on the same model is not.
+        handler, connection, _ = self._fennek({("ir.ui.menu", "fennek_find")})
+        with pytest.raises(ValidationError, match="not granted"):
+            await handler._handle_call_method_tool(
+                "ir.ui.menu", "fennek_show_me", [1], None, user_id=42
+            )
+        connection.execute_kw_as_user.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_fennek_ceiling_beats_a_wider_grant(self):
+        handler, connection, _ = self._fennek(
+            {("bpm.process", "create_draft_process_from_spec"), ("ir.ui.menu", "fennek_find")}
+        )
+        with pytest.raises(ValidationError, match="not available in this chat"):
+            await handler._handle_call_method_tool(
+                "bpm.process", "create_draft_process_from_spec", [{}], None, user_id=42
+            )
+        connection.execute_kw_as_user.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_grant_cannot_extend_the_server_allowlist(self):
+        handler, connection, _ = self._fennek({("res.users", "write")})
+        with pytest.raises(ValidationError, match="not callable"):
+            await handler._handle_call_method_tool("res.users", "write", [[1], {}], None, user_id=42)
+        connection.execute_kw_as_user.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_lookup_log_is_classified_as_write(self):
+        handler, connection, access = self._fennek({("ir.ui.menu", "fennek_log_lookup")})
+        await handler._handle_call_method_tool(
+            "ir.ui.menu", "fennek_log_lookup", ["timesheet", []], None, user_id=42
+        )
+        access.validate_model_access.assert_called_once_with("ir.ui.menu", "write")
+
+    @pytest.mark.asyncio
+    async def test_non_fennek_without_policy_is_unchanged(self):
+        handler, connection, _ = self._handler()
+        await handler._handle_call_method_tool(
+            "bpm.process", "create_draft_process_from_spec", [{}], None
+        )
+        connection.execute_kw.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_non_fennek_policy_is_enforced_when_set(self):
+        handler, connection, _ = self._handler(
+            allowed_methods=frozenset({("bpm.process", "validate_bpmn_xml")})
+        )
+        with pytest.raises(ValidationError, match="not granted"):
+            await handler._handle_call_method_tool(
+                "bpm.process", "create_draft_process_from_spec", [{}], None
+            )
+        await handler._handle_call_method_tool("bpm.process", "validate_bpmn_xml", ["<x/>"], None)
+        connection.execute_kw.assert_called_once()

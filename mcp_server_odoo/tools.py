@@ -20,6 +20,7 @@ from .error_handling import (
     ValidationError,
 )
 from .error_sanitizer import ErrorSanitizer
+from .fennek_policy import FENNEK_METHOD_CEILING, FENNEK_TOOLS
 from .logging_config import get_logger, perf_logger
 from .odoo_connection import OdooConnection, OdooConnectionError
 from .schema_guard import (
@@ -81,6 +82,8 @@ METHOD_REQUIRED_OPERATION: Dict[tuple, str] = {
     ("bpm.process", "validate_bpmn_xml"): "read",
     ("bpm.process", "get_builder_reference"): "read",
     ("bpm.process", "create_draft_process_from_spec"): "create",
+    # Writes the lookup log row, so it needs write, never just read.
+    ("ir.ui.menu", "fennek_log_lookup"): "write",
 }
 
 # Compact default attribute set for get_fields — full fields_get output is very
@@ -160,9 +163,15 @@ class OdooToolHandler:
         self.connection = connection
         self.access_controller = access_controller
         self.config = config
+        # Fennek: positive model-read checks already made, per (uid, model).
+        self._sender_readable: set = set()
 
-        # Register tools
+        # Register tools. A Fennek run registers only FENNEK_TOOLS; the rest
+        # never exist for it, so no argument or mode can reach them.
+        if config.fennek:
+            self.app = _FennekToolFilter(app)
         self._register_tools()
+        self.app = app
 
     def _effective_user_id(self, user_id: Optional[int]) -> Optional[int]:
         """Resolve the user id every tool call actually executes as.
@@ -488,6 +497,7 @@ class OdooToolHandler:
         subsequent pinned read fail with AccessError for normal users.
         """
         if user_id is not None:
+            self._check_sender_can_read(model, user_id)
             kwargs: Dict[str, Any] = {}
             if attributes:
                 kwargs["attributes"] = attributes
@@ -495,6 +505,21 @@ class OdooToolHandler:
                 user_id, model, "fields_get", [], kwargs
             )
         return self.connection.fields_get(model, attributes=attributes)
+
+    def _check_sender_can_read(self, model: str, user_id: int) -> None:
+        """Refuse field metadata for a model the user may not read.
+
+        fields_get itself only hides grouped fields; it answers for any model.
+        Only a positive answer is cached, so a denial is asked again next time.
+        """
+        if (user_id, model) in self._sender_readable:
+            return
+        allowed = self.connection.execute_kw_as_user(
+            user_id, model, "check_access_rights", ["read"], {"raise_exception": False}
+        )
+        if not allowed:
+            raise AccessControlError(f"You do not have read access to {model}.")
+        self._sender_readable.add((user_id, model))
 
     def _get_smart_default_fields(
         self, model: str, user_id: Optional[int] = None
@@ -2115,6 +2140,14 @@ class OdooToolHandler:
                         f"Method '{method}' is not callable on '{model}' via call_method. "
                         f"Allowed methods for this model: {sorted(allowed) or 'none'}."
                     )
+                # Per-run grant (ODOO_ALLOWED_METHODS) and, for Fennek, the
+                # fixed ceiling. Both are exact (model, method) pairs.
+                pair = (model, method)
+                if self.config.fennek and pair not in FENNEK_METHOD_CEILING:
+                    raise ValidationError(f"{model}.{method} is not available in this chat.")
+                granted = self.config.allowed_methods
+                if granted is not None and pair not in granted:
+                    raise ValidationError(f"{model}.{method} is not granted for this run.")
 
                 # Access control — the model must be MCP-enabled for the operation
                 # this method implies (read for inspectors, create for the builder).
@@ -2460,6 +2493,21 @@ class OdooToolHandler:
                     model, user_id, f"Aggregation failed: {sanitized_msg}"
                 )
             ) from e
+
+
+class _FennekToolFilter:
+    """Stands in for the app while a Fennek run registers its tools.
+
+    Only functions named in FENNEK_TOOLS reach the real app; every other tool
+    function is left unregistered.
+    """
+
+    def __init__(self, app: FastMCP):
+        self._app = app
+
+    def tool(self, **kwargs):
+        register = self._app.tool(**kwargs)
+        return lambda fn: register(fn) if fn.__name__ in FENNEK_TOOLS else fn
 
 
 def register_tools(

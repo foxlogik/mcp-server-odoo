@@ -7,7 +7,7 @@ must flow through fields_get / default_get / check_access_rights computed
 AS the pinned user.
 """
 
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -50,10 +50,11 @@ class TestGetFieldsTool:
             "res.partner", None, user_id=7
         )
 
-        conn.execute_kw_as_user.assert_called_once_with(
-            7, "res.partner", "fields_get", [],
-            {"attributes": DEFAULT_FIELD_ATTRIBUTES},
-        )
+        # The user's model read access is checked first, then fields_get runs as them.
+        assert conn.execute_kw_as_user.call_args_list == [
+            call(7, "res.partner", "check_access_rights", ["read"], {"raise_exception": False}),
+            call(7, "res.partner", "fields_get", [], {"attributes": DEFAULT_FIELD_ATTRIBUTES}),
+        ]
         conn.fields_get.assert_not_called()
         assert result["user_scoped"] is True
 
@@ -152,9 +153,7 @@ class TestSmartDefaultsUserScoped:
 
         fields = handler._get_smart_default_fields("res.partner", user_id=42)
 
-        conn.execute_kw_as_user.assert_called_once_with(
-            42, "res.partner", "fields_get", [], {}
-        )
+        conn.execute_kw_as_user.assert_called_with(42, "res.partner", "fields_get", [], {})
         assert "name" in fields
 
     def test_unpinned_selection_uses_admin_fields_get(self):

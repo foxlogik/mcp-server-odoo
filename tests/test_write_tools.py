@@ -44,6 +44,8 @@ class TestWriteTools:
         config.default_limit = 10
         config.max_limit = 100
         config.url = "http://localhost:8069"
+        config.fennek = False
+        config.allowed_methods = None
         return config
 
     @pytest.fixture

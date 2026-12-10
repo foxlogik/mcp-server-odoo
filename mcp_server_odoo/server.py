@@ -26,7 +26,7 @@ from .tools import register_tools
 logger = get_logger(__name__)
 
 # Server version
-SERVER_VERSION = "0.7.0"
+SERVER_VERSION = "0.8.0"
 
 
 class OdooMCPServer:
@@ -136,6 +136,8 @@ class OdooMCPServer:
                         self.config.act_as_uid,
                         SERVER_VERSION,
                     )
+                if self.config.fennek:
+                    self._check_fennek_sender()
 
                 # Initialize access controller (pass resolved DB for session auth)
                 self.access_controller = AccessController(
@@ -148,6 +150,24 @@ class OdooMCPServer:
                     raise
                 # Handle other unexpected errors
                 error_handler.handle_error(e, context=context)
+
+    def _check_fennek_sender(self):
+        """Refuse a Fennek run whose sender is unknown or archived, before any tool exists.
+
+        The Odoo side refuses to act as an unknown or archived user, so one
+        harmless call as the sender answers the question. Any failure stops
+        startup: a run that cannot act as its sender must not run at all.
+        """
+        uid = self.config.act_as_uid
+        try:
+            self.connection.execute_kw_as_user(
+                uid, "res.users", "check_access_rights", ["read"], {"raise_exception": False}
+            )
+        except Exception as e:
+            raise ConfigurationError(
+                f"Fennek run refused: sender uid={uid} is unknown, archived or "
+                f"cannot be acted as ({e})."
+            ) from e
 
     def _cleanup_connection(self):
         """Clean up Odoo connection."""
@@ -271,7 +291,9 @@ class OdooMCPServer:
 
     def _get_model_names(self) -> list[str]:
         """Get available model names for autocomplete."""
-        if not self.access_controller:
+        if not self.access_controller or self.config.fennek:
+            # Fennek: model names come from the service account's view, not
+            # the sender's, so a Fennek run gets no model-name completion.
             return []
         try:
             models = self.access_controller.get_enabled_models()

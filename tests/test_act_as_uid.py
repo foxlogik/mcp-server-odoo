@@ -127,3 +127,258 @@ class TestPinnedResourceRegistration:
         with patch("mcp_server_odoo.server.register_resources") as reg:
             server._register_resources()
         reg.assert_called_once()
+
+
+# --------------------------------------------------------------------------- #
+# Fennek runs: FENNEK=1, pinned to the sender, read tools only                 #
+# --------------------------------------------------------------------------- #
+
+import json  # noqa: E402
+
+from mcp.server import FastMCP  # noqa: E402
+
+from mcp_server_odoo.fennek_policy import FENNEK_TOOLS  # noqa: E402
+
+SENDER = 42
+FENNEK_HELPERS = frozenset({("ir.ui.menu", "fennek_find")})
+
+
+def _fennek_config(**overrides) -> OdooConfig:
+    values = dict(
+        url="http://localhost:8069",
+        api_key="test-key",
+        username="svc",
+        yolo_mode="true",  # the tenant config runs full YOLO; Fennek must still be read-only
+        act_as_uid=SENDER,
+        fennek=True,
+        allowed_methods=FENNEK_HELPERS,
+    )
+    values.update(overrides)
+    return OdooConfig(**values)
+
+
+def _fennek_server(connection=None, **overrides):
+    """A real FastMCP app with tools registered the way a Fennek launch does."""
+    app = FastMCP(name="fennek-test")
+    if connection is None:
+        connection = Mock()
+        connection.is_authenticated = True
+    handler = OdooToolHandler(app, connection, Mock(), _fennek_config(**overrides))
+    return app, handler, connection
+
+
+async def _tool_names(app) -> set:
+    return {tool.name for tool in await app.list_tools()}
+
+
+class TestFennekRegisteredTools:
+    @pytest.mark.asyncio
+    async def test_only_sender_scoped_reads_and_helper_are_registered(self):
+        app, _, _ = _fennek_server()
+        assert await _tool_names(app) == set(FENNEK_TOOLS)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            "create_record",
+            "update_record",
+            "delete_record",
+            "post_message",
+            "get_defaults",
+            "list_models",
+            "list_resource_templates",
+        ],
+    )
+    async def test_direct_writes_defaults_and_discovery_absent_under_yolo(self, tool):
+        app, _, _ = _fennek_server()
+        assert tool not in await _tool_names(app)
+
+    @pytest.mark.asyncio
+    async def test_non_fennek_run_keeps_every_tool(self):
+        app = FastMCP(name="plain")
+        connection = Mock()
+        connection.is_authenticated = True
+        OdooToolHandler(app, connection, Mock(), _make_config(act_as_uid=SENDER))
+        names = await _tool_names(app)
+        assert {"create_record", "get_defaults", "list_models", "post_message"} <= names
+
+    @pytest.mark.asyncio
+    async def test_conflicting_tool_uid_is_clamped_to_sender(self):
+        app, _, connection = _fennek_server()
+        connection.execute_kw_as_user.return_value = [{"id": 5, "name": "Pump"}]
+        await app.call_tool(
+            "get_record",
+            {"model": "res.partner", "record_id": 5, "fields": ["name"], "user_id": 1},
+        )
+        uids = {c.args[0] for c in connection.execute_kw_as_user.call_args_list}
+        assert uids == {SENDER}
+        connection.execute_kw.assert_not_called()
+        connection.read.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_denied_record_surfaces_refusal_without_admin_fallback(self):
+        app, _, connection = _fennek_server()
+
+        def as_user(uid, model, method, args, kwargs):
+            if method == "read":
+                raise RuntimeError("You are not allowed to access 'Contact' (res.partner) records.")
+            return {"name": {"type": "char"}}
+
+        connection.execute_kw_as_user.side_effect = as_user
+        with pytest.raises(Exception, match="not allowed to access"):
+            await app.call_tool(
+                "get_record", {"model": "res.partner", "record_id": 5, "fields": ["name"]}
+            )
+        connection.execute_kw.assert_not_called()
+        connection.read.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_denied_model_metadata_refused(self):
+        app, _, connection = _fennek_server()
+        connection.execute_kw_as_user.return_value = False  # check_access_rights('read')
+        with pytest.raises(Exception, match="Access denied"):
+            await app.call_tool("get_fields", {"model": "hr.payslip"})
+        methods = [c.args[2] for c in connection.execute_kw_as_user.call_args_list]
+        assert methods == ["check_access_rights"]
+        connection.fields_get.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_metadata_fetched_as_sender(self):
+        app, _, connection = _fennek_server()
+
+        def as_user(uid, model, method, args, kwargs):
+            if method == "check_access_rights":
+                return True
+            # The sender's fields_get: the grouped field is not in it.
+            return {"name": {"type": "char"}}
+
+        connection.execute_kw_as_user.side_effect = as_user
+        await app.call_tool("get_fields", {"model": "hr.employee", "user_id": 1})
+        calls = connection.execute_kw_as_user.call_args_list
+        assert [(c.args[0], c.args[2]) for c in calls] == [
+            (SENDER, "check_access_rights"),
+            (SENDER, "fields_get"),
+        ]
+        connection.fields_get.assert_not_called()
+
+
+class TestFennekServer:
+    def _server(self, connection=None, **overrides):
+        from mcp_server_odoo.server import OdooMCPServer
+
+        server = OdooMCPServer(config=_fennek_config(**overrides))
+        server.connection = connection or Mock()
+        server.access_controller = Mock()
+        return server
+
+    def test_no_resources(self):
+        server = self._server()
+        with patch("mcp_server_odoo.server.register_resources") as reg:
+            server._register_resources()
+        reg.assert_not_called()
+
+    def test_no_model_name_discovery(self):
+        server = self._server()
+        server.access_controller.get_enabled_models.return_value = [{"model": "hr.payslip"}]
+        assert server._get_model_names() == []
+
+    def test_known_active_sender_accepted(self):
+        connection = Mock()
+        server = self._server(connection)
+        server._check_fennek_sender()
+        connection.execute_kw_as_user.assert_called_once_with(
+            SENDER, "res.users", "check_access_rights", ["read"], {"raise_exception": False}
+        )
+
+    def test_unknown_or_archived_sender_refused_before_tools(self):
+        from mcp_server_odoo.error_handling import ConfigurationError
+        from mcp_server_odoo.server import OdooMCPServer
+
+        server = OdooMCPServer(config=_fennek_config())
+        with patch("mcp_server_odoo.server.OdooConnection") as conn_cls, patch(
+            "mcp_server_odoo.server.register_tools"
+        ) as reg_tools:
+            conn_cls.return_value.execute_kw_as_user.side_effect = RuntimeError(
+                "Unknown or archived MCP impersonation target user."
+            )
+            with pytest.raises(ConfigurationError, match="sender uid=42"):
+                server._ensure_connection()
+        reg_tools.assert_not_called()
+
+
+class TestFennekSelfCheck:
+    def test_self_check_reports_policy_version(self, capsys):
+        from mcp_server_odoo.__main__ import main
+
+        assert main(["--fennek-self-check"]) == 0
+        assert json.loads(capsys.readouterr().out) == {"fennek_policy": 1}
+
+
+# Live check against a real Odoo with foxlogik_mcp_proxy installed. Reads only.
+# Set FENNEK_TEST_SENDER_UID to a restricted (non-admin) user, plus optionally
+# FENNEK_TEST_DENIED_MODEL (default ir.config_parameter), FENNEK_TEST_GROUPED_FIELD
+# ("model.field" hidden from that user by groups=) and FENNEK_TEST_DENIED_RECORD
+# ("model:id" a record rule hides from them).
+_LIVE_SENDER = os.getenv("FENNEK_TEST_SENDER_UID", "")
+
+
+@pytest.mark.mcp
+@pytest.mark.skipif(not _LIVE_SENDER.isdigit(), reason="FENNEK_TEST_SENDER_UID not set")
+class TestFennekLiveSender:
+    @pytest.fixture
+    def live(self):
+        from mcp_server_odoo.config import load_config
+        from mcp_server_odoo.odoo_connection import OdooConnection
+
+        base = load_config()
+        config = OdooConfig(
+            **{
+                **base.__dict__,
+                "act_as_uid": int(_LIVE_SENDER),
+                "fennek": True,
+                "allowed_methods": frozenset(),
+            }
+        )
+        connection = OdooConnection(config)
+        connection.connect()
+        connection.authenticate()
+        app = FastMCP(name="fennek-live")
+        handler = OdooToolHandler(app, connection, Mock(), config)
+        yield app, handler, connection
+        connection.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_registered_tools(self, live):
+        app, _, _ = live
+        assert await _tool_names(app) == set(FENNEK_TOOLS)
+
+    @pytest.mark.asyncio
+    async def test_denied_model_metadata(self, live):
+        app, _, _ = live
+        model = os.getenv("FENNEK_TEST_DENIED_MODEL", "ir.config_parameter")
+        with pytest.raises(Exception, match="Access denied"):
+            await app.call_tool("get_fields", {"model": model, "user_id": 2})
+
+    @pytest.mark.asyncio
+    async def test_grouped_field_hidden(self, live):
+        target = os.getenv("FENNEK_TEST_GROUPED_FIELD", "")
+        if "." not in target:
+            pytest.skip("FENNEK_TEST_GROUPED_FIELD not set")
+        _, handler, _ = live
+        model, _, field = target.rpartition(".")
+        result = await handler._handle_get_fields_tool(model, None, user_id=int(_LIVE_SENDER))
+        assert field not in result["fields"]
+
+    @pytest.mark.asyncio
+    async def test_denied_record(self, live):
+        target = os.getenv("FENNEK_TEST_DENIED_RECORD", "")
+        if ":" not in target:
+            pytest.skip("FENNEK_TEST_DENIED_RECORD not set")
+        app, _, _ = live
+        model, _, record_id = target.partition(":")
+        with pytest.raises(Exception):  # noqa: B017 — Odoo's refusal text varies by rule
+            await app.call_tool(
+                "get_record",
+                {"model": model, "record_id": int(record_id), "fields": ["id"], "user_id": 2},
+            )
