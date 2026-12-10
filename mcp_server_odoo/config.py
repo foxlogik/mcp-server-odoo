@@ -124,12 +124,16 @@ class OdooConfig:
         # A Fennek run must be pinned to its sender and carry its method grant.
         # Refusing here stops startup before any tool or resource exists.
         if self.fennek:
-            if self.act_as_uid is None:
+            if self.act_as_uid is None or self.act_as_uid <= 0:
                 raise ValueError("FENNEK=1 requires ODOO_ACT_AS_UID set to the sender's user id.")
             if self.allowed_methods is None:
                 raise ValueError(
                     "FENNEK=1 requires ODOO_ALLOWED_METHODS (a JSON list; [] denies all)."
                 )
+            # Over HTTP the startup sender check would run per client session
+            # while the process keeps serving; a Fennek run is one stdio child.
+            if self.transport != "stdio":
+                raise ValueError("FENNEK=1 runs only over the stdio transport.")
 
     @property
     def uses_api_key(self) -> bool:
@@ -279,6 +283,8 @@ def load_config(env_file: Optional[Path] = None) -> OdooConfig:
             # Invalid value - will be caught by validation
             return yolo_env
 
+    act_as_uid = get_act_as_uid()
+
     # Create configuration
     config = OdooConfig(
         url=os.getenv("ODOO_URL", "").strip(),
@@ -295,8 +301,8 @@ def load_config(env_file: Optional[Path] = None) -> OdooConfig:
         port=get_int_env("ODOO_MCP_PORT", 8000),
         locale=os.getenv("ODOO_LOCALE", "").strip() or None,
         yolo_mode=get_yolo_mode(),
-        act_as_uid=get_act_as_uid(),
-        fennek=parse_fennek_flag(os.getenv("FENNEK")),
+        act_as_uid=act_as_uid,
+        fennek=parse_fennek_flag(os.getenv("FENNEK"), pinned=act_as_uid is not None),
         allowed_methods=parse_allowed_methods(os.getenv("ODOO_ALLOWED_METHODS")),
     )
 

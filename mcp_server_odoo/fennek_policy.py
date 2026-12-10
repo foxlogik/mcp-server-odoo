@@ -14,6 +14,7 @@ run can not fall back to the service account or to an unlimited method list.
 """
 
 import json
+import re
 from typing import FrozenSet, Optional, Tuple
 
 # Reported by `mcp-server-odoo --fennek-self-check`. The service turns its
@@ -59,14 +60,26 @@ def _is_unsubstituted(raw: str) -> bool:
     return raw.startswith("${") and raw.endswith("}")
 
 
-def parse_fennek_flag(raw: Optional[str]) -> bool:
-    """FENNEK env value -> bool. Unset, empty, "0" or an unsubstituted literal = off.
+_MODEL_NAME = re.compile(r"[a-z0-9_]+(\.[a-z0-9_]+)*")
+
+
+def parse_fennek_flag(raw: Optional[str], pinned: bool = False) -> bool:
+    """FENNEK env value -> bool. Unset, empty or "0" = off.
 
     Anything else but "1" is refused: a garbled marker must not quietly turn a
-    Fennek launch into an unrestricted one.
+    Fennek launch into an unrestricted one. An unsubstituted "${...}" literal
+    means the launcher never set the marker; that is off for an unpinned
+    (interactive) session, but refused for a pinned one, which may be a Fennek
+    run that lost its marker on the way.
     """
     value = (raw or "").strip()
-    if not value or value == "0" or _is_unsubstituted(value):
+    if _is_unsubstituted(value):
+        if pinned:
+            raise ValueError(
+                f"FENNEK was not substituted ({value!r}) on a pinned run; set it to 1 or empty."
+            )
+        return False
+    if not value or value == "0":
         return False
     if value == "1":
         return True
@@ -94,7 +107,7 @@ def parse_allowed_methods(raw: Optional[str]) -> Optional[FrozenSet[MethodPair]]
     pairs = set()
     for item in items:
         model, _, method = item.rpartition(".") if isinstance(item, str) else ("", "", "")
-        if not model or not method or not method.isidentifier():
+        if not _MODEL_NAME.fullmatch(model) or not method.isidentifier():
             raise ValueError(f'ODOO_ALLOWED_METHODS entry {item!r} is not a "model.method" string.')
         pairs.add((model, method))
     return frozenset(pairs)

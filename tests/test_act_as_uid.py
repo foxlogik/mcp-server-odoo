@@ -215,6 +215,7 @@ class TestFennekRegisteredTools:
         assert uids == {SENDER}
         connection.execute_kw.assert_not_called()
         connection.read.assert_not_called()
+        connection.fields_get.assert_not_called()  # date formatting reads as the sender too
 
     @pytest.mark.asyncio
     async def test_denied_record_surfaces_refusal_without_admin_fallback(self):
@@ -291,20 +292,34 @@ class TestFennekServer:
             SENDER, "res.users", "check_access_rights", ["read"], {"raise_exception": False}
         )
 
-    def test_unknown_or_archived_sender_refused_before_tools(self):
+    @pytest.mark.asyncio
+    async def test_unknown_or_archived_sender_refused_before_tools(self):
         from mcp_server_odoo.error_handling import ConfigurationError
         from mcp_server_odoo.server import OdooMCPServer
 
         server = OdooMCPServer(config=_fennek_config())
-        with patch("mcp_server_odoo.server.OdooConnection") as conn_cls, patch(
-            "mcp_server_odoo.server.register_tools"
-        ) as reg_tools:
+        with patch("mcp_server_odoo.server.OdooConnection") as conn_cls:
             conn_cls.return_value.execute_kw_as_user.side_effect = RuntimeError(
                 "Unknown or archived MCP impersonation target user."
             )
             with pytest.raises(ConfigurationError, match="sender uid=42"):
-                server._ensure_connection()
-        reg_tools.assert_not_called()
+                async with server._odoo_lifespan(server.app):
+                    pass
+        assert await server.app.list_tools() == []
+        assert await server.app.list_resource_templates() == []
+
+    @pytest.mark.asyncio
+    async def test_startup_registers_only_fennek_tools(self):
+        from mcp_server_odoo.server import OdooMCPServer
+
+        server = OdooMCPServer(config=_fennek_config())
+        with patch("mcp_server_odoo.server.OdooConnection"), patch(
+            "mcp_server_odoo.server.AccessController"
+        ):
+            async with server._odoo_lifespan(server.app):
+                assert await _tool_names(server.app) == set(FENNEK_TOOLS)
+                assert await server.app.list_resource_templates() == []
+                assert await server.app.list_resources() == []
 
 
 class TestFennekSelfCheck:

@@ -459,6 +459,8 @@ class TestFennekPolicyConfig:
             '[".fennek_find"]',
             '["ir.ui.menu."]',
             '["ir.ui.menu.fennek find"]',
+            '[" ir.ui.menu.fennek_find"]',
+            '["IR.UI.MENU.fennek_find"]',
         ],
     )
     def test_malformed_policy_refused(self, fennek_env, policy):
@@ -496,3 +498,26 @@ class TestFennekPolicyConfig:
             )
         with pytest.raises(ValueError, match="ODOO_ALLOWED_METHODS"):
             OdooConfig(url="http://localhost:8069", api_key="k", fennek=True, act_as_uid=42)
+
+    def test_unsubstituted_marker_on_pinned_run_refused(self, fennek_env):
+        # A pinned run whose marker was never substituted may be a Fennek run
+        # that lost it: refusing beats running with every tool.
+        fennek_env.setenv("FENNEK", "${FENNEK}")
+        with pytest.raises(ValueError, match="FENNEK was not substituted"):
+            load_config()
+
+    def test_fennek_is_stdio_only(self, fennek_env):
+        fennek_env.setenv("ODOO_MCP_TRANSPORT", "streamable-http")
+        with pytest.raises(ValueError, match="stdio"):
+            load_config()
+
+    @pytest.mark.parametrize("uid", [0, -3])
+    def test_direct_construction_refuses_non_positive_pin(self, uid):
+        with pytest.raises(ValueError, match="ODOO_ACT_AS_UID"):
+            OdooConfig(
+                url="http://localhost:8069",
+                api_key="k",
+                fennek=True,
+                act_as_uid=uid,
+                allowed_methods=frozenset(),
+            )

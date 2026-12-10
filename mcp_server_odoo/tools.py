@@ -333,7 +333,8 @@ class OdooToolHandler:
         # First try to get field metadata
         fields_info = None
         try:
-            fields_info = self.connection.fields_get(model)
+            # Pinned runs read metadata as the sender, never the service account.
+            fields_info = self._fields_get_for(model, self.config.act_as_uid)
         except Exception:
             # Field metadata unavailable, will use fallback detection
             pass
@@ -2507,7 +2508,7 @@ class _FennekToolFilter:
 
     def tool(self, **kwargs):
         register = self._app.tool(**kwargs)
-        return lambda fn: register(fn) if fn.__name__ in FENNEK_TOOLS else fn
+        return lambda fn: register(fn) if (kwargs.get("name") or fn.__name__) in FENNEK_TOOLS else fn
 
 
 def register_tools(
