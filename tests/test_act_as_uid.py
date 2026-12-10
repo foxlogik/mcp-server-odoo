@@ -270,6 +270,25 @@ class TestFennekRegisteredTools:
         connection.fields_get.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_revoked_read_access_rechecked_in_the_same_run(self):
+        # A proxy from before the fields_get guard answers fields_get for any
+        # model, so the server's own check must run on every fetch.
+        app, _, connection = _fennek_server()
+        access = iter([True, False])
+
+        def as_user(uid, model, method, args, kwargs):
+            if method == "check_access_rights":
+                return next(access)
+            return {"name": {"type": "char"}}
+
+        connection.execute_kw_as_user.side_effect = as_user
+        await app.call_tool("get_fields", {"model": "hr.employee"})
+        with pytest.raises(Exception, match="Access denied"):
+            await app.call_tool("get_fields", {"model": "hr.employee"})
+        fetches = [c for c in connection.execute_kw_as_user.call_args_list if c.args[2] == "fields_get"]
+        assert len(fetches) == 1
+
+    @pytest.mark.asyncio
     async def test_metadata_fetched_as_sender(self):
         app, _, connection = _fennek_server()
 

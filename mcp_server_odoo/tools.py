@@ -163,8 +163,6 @@ class OdooToolHandler:
         self.connection = connection
         self.access_controller = access_controller
         self.config = config
-        # Fennek: positive model-read checks already made, per (uid, model).
-        self._sender_readable: set = set()
         # Pinned runs: field types per (uid, model), for date formatting.
         self._sender_field_types: Dict[tuple, Dict[str, Any]] = {}
 
@@ -530,17 +528,15 @@ class OdooToolHandler:
     def _check_sender_can_read(self, model: str, user_id: int) -> None:
         """Refuse field metadata for a model the user may not read.
 
-        fields_get itself only hides grouped fields; it answers for any model.
-        Only a positive answer is cached, so a denial is asked again next time.
+        fields_get itself only hides grouped fields; it answers for any model,
+        and a proxy from before its own fields_get guard does not check. So the
+        check runs on every fetch: access revoked mid-run takes effect at once.
         """
-        if (user_id, model) in self._sender_readable:
-            return
         allowed = self.connection.execute_kw_as_user(
             user_id, model, "check_access_rights", ["read"], {"raise_exception": False}
         )
         if not allowed:
             raise AccessControlError(f"You do not have read access to {model}.")
-        self._sender_readable.add((user_id, model))
 
     def _get_smart_default_fields(
         self, model: str, user_id: Optional[int] = None

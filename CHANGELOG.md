@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Smart default fields in pinned sessions**: field selection for `search_records`/`get_record` derived from the admin connection's `fields_get`, so it could pick `groups=`-protected fields the pinned user cannot read — the explicit read then raised AccessError and failed the whole call. Selection now uses the effective user's `fields_get`, dropping protected fields automatically.
 
 ### Security
-- **Field metadata needs model read access**: user-scoped `fields_get` (`get_fields`, smart defaults, schema checks) first asks Odoo whether that user may read the model, and refuses when not; `fields_get` alone answers for any model.
+- **Field metadata needs model read access**: user-scoped `fields_get` (`get_fields`, smart defaults, schema checks) first asks Odoo whether that user may read the model, and refuses when not, on every fetch (access revoked mid-run applies at once); `fields_get` alone answers for any model.
 - **`ir.ui.menu.fennek_log_lookup` is classified as a write** for `call_method` access control (it writes the lookup log).
 - **Pinned sessions skip resource registration**: `odoo://` resources read through the raw admin connection, which would bypass act-as-uid pinning — they are no longer registered when the session is pinned (fail closed; tools cover the same reads under the pinned user).
 - **Malformed `ODOO_ACT_AS_UID` fails closed**: any non-empty value that is not a positive integer (or an un-substituted `${ODOO_ACT_AS_UID}` literal, which means "not pinned") aborts startup instead of silently falling back to the admin service account.
