@@ -20,7 +20,13 @@ from .error_handling import (
     ValidationError,
 )
 from .error_sanitizer import ErrorSanitizer
-from .fennek_policy import FENNEK_METHOD_CEILING, FENNEK_SEARCH_ONLY_MODELS, FENNEK_TOOLS
+from .fennek_policy import (
+    FENNEK_MENU_FIELDS,
+    FENNEK_MENU_MODEL,
+    FENNEK_METHOD_CEILING,
+    FENNEK_SEARCH_ONLY_MODELS,
+    FENNEK_TOOLS,
+)
 from .logging_config import get_logger, perf_logger
 from .odoo_connection import OdooConnection, OdooConnectionError
 from .schema_guard import (
@@ -524,6 +530,52 @@ class OdooToolHandler:
                 f"Read {model} with search_records or the menu helpers; a direct "
                 "read or grouping would show menus the person can not see."
             )
+
+    def _path_reaches_menus(
+        self, model: str, path: str, user_id: Optional[int], schemas: Dict[str, Any]
+    ) -> bool:
+        """Whether a field path ("a.b", "a:month") leads to menus outside the plain fields."""
+        current = model
+        for name in path.split(":", 1)[0].split("."):
+            if current == FENNEK_MENU_MODEL:
+                return name not in FENNEK_MENU_FIELDS
+            if current not in schemas:
+                schemas[current] = self._schema_for(current, user_id) or {}
+            info = schemas[current].get(name) or {}
+            current = info.get("relation")
+            if not current:
+                return False
+            if current == FENNEK_MENU_MODEL:
+                return True
+        return False
+
+    def _refuse_fennek_menu_paths(
+        self, model: str, paths: List[str], user_id: Optional[int]
+    ) -> None:
+        """A Fennek run filters, groups and reads menus only by their plain fields."""
+        if not self.config.fennek:
+            return
+        schemas: Dict[str, Any] = {}
+        for path in paths:
+            if path != "__all__" and self._path_reaches_menus(model, path, user_id, schemas):
+                raise ValidationError(
+                    f"{path!r} leads to menus; look menus up with search_records on "
+                    f"{FENNEK_MENU_MODEL} by name, complete_name or action, or with the menu helpers."
+                )
+
+    def _fennek_fields_to_read(
+        self, model: str, fields: Optional[List[str]], user_id: Optional[int]
+    ) -> Optional[List[str]]:
+        """The fields a Fennek run reads: never a link to menus. None (all) becomes a list."""
+        if not self.config.fennek:
+            return fields
+        if model == FENNEK_MENU_MODEL:
+            return [f for f in (fields or FENNEK_MENU_FIELDS) if f in FENNEK_MENU_FIELDS]
+        schema = self._schema_for(model, user_id)
+        if schema is None:
+            return fields
+        names = fields if fields is not None else list(schema)
+        return [f for f in names if (schema.get(f) or {}).get("relation") != FENNEK_MENU_MODEL]
 
     def _check_sender_can_read(self, model: str, user_id: int) -> None:
         """Refuse field metadata for a model the user may not read.
@@ -1303,6 +1355,14 @@ class OdooToolHandler:
                     user_id=user_id,
                     filtered=domain_field_names(parsed_domain),
                 )
+                self._refuse_fennek_menu_paths(
+                    model,
+                    [
+                        *(parsed_fields if isinstance(parsed_fields, list) else []),
+                        *domain_field_names(parsed_domain),
+                    ],
+                    user_id,
+                )
 
                 # Set defaults
                 if limit <= 0 or limit > self.config.max_limit:
@@ -1351,6 +1411,7 @@ class OdooToolHandler:
                         f"Fetching ALL fields for {model} — may be slow or cause serialization errors",
                     )
                     logger.debug(f"Fetching all fields for {model} search")
+                fields_to_fetch = self._fennek_fields_to_read(model, fields_to_fetch, user_id)
 
                 # Read records
                 records = []
@@ -1425,6 +1486,8 @@ class OdooToolHandler:
                     # Specific fields requested
                     self._guard_fields(model, fields, user_id=user_id)
                     logger.debug(f"Fetching specific fields for {model}: {fields}")
+                    self._refuse_fennek_menu_paths(model, fields, user_id)
+                fields_to_fetch = self._fennek_fields_to_read(model, fields_to_fetch, user_id)
 
                 # Read the record
                 if user_id is not None:
@@ -2424,6 +2487,15 @@ class OdooToolHandler:
                     grouped=[g.split(":", 1)[0] for g in groupby_list],
                     aggregated=[a.split(":", 1)[0] for a in effective_aggregates if a != "__count"],
                     filtered=domain_field_names(parsed_domain),
+                )
+                self._refuse_fennek_menu_paths(
+                    model,
+                    [
+                        *groupby_list,
+                        *(a.split(":", 1)[0] for a in effective_aggregates if a != "__count"),
+                        *domain_field_names(parsed_domain),
+                    ],
+                    user_id,
                 )
                 self._check_aggregate_types(model, effective_aggregates, user_id=user_id)
 

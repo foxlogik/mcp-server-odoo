@@ -42,9 +42,7 @@ class TestCallMethodTool:
         return OdooToolHandler(mock_app, mock_connection, mock_access_controller, mock_config)
 
     @pytest.mark.asyncio
-    async def test_allowlisted_method_with_user_impersonation(
-        self, tool_handler, mock_connection
-    ):
+    async def test_allowlisted_method_with_user_impersonation(self, tool_handler, mock_connection):
         """An allowlisted method routes through execute_kw_as_user when user_id is given."""
         mock_connection.execute_kw_as_user.return_value = {"exists": True, "model": "project.task"}
 
@@ -185,7 +183,12 @@ class TestCallMethodRunPolicy:
     @pytest.mark.asyncio
     async def test_empty_policy_denies_every_method(self):
         handler, connection, _ = self._fennek(set())
-        for method in ("fennek_find", "fennek_describe_screen", "fennek_show_me", "fennek_log_lookup"):
+        for method in (
+            "fennek_find",
+            "fennek_describe_screen",
+            "fennek_show_me",
+            "fennek_log_lookup",
+        ):
             with pytest.raises(ValidationError, match="not granted"):
                 await handler._handle_call_method_tool("ir.ui.menu", method, [], None, user_id=42)
         connection.execute_kw_as_user.assert_not_called()
@@ -215,7 +218,9 @@ class TestCallMethodRunPolicy:
     async def test_grant_cannot_extend_the_server_allowlist(self):
         handler, connection, _ = self._fennek({("res.users", "write")})
         with pytest.raises(ValidationError, match="not callable"):
-            await handler._handle_call_method_tool("res.users", "write", [[1], {}], None, user_id=42)
+            await handler._handle_call_method_tool(
+                "res.users", "write", [[1], {}], None, user_id=42
+            )
         connection.execute_kw_as_user.assert_not_called()
 
     @pytest.mark.asyncio

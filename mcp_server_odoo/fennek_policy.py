@@ -60,6 +60,12 @@ FENNEK_TOOLS: FrozenSet[str] = frozenset(
 # by id or a read_group returns a hidden menu's name all the same.
 FENNEK_SEARCH_ONLY_MODELS: FrozenSet[str] = frozenset({"ir.ui.menu"})
 
+# The menu fields a Fennek run may filter on or read: plain values only.
+# A relation (parent, children, groups) or a link to menus from any other
+# model reaches menus without that search filter, so Fennek never follows one.
+FENNEK_MENU_MODEL = "ir.ui.menu"
+FENNEK_MENU_FIELDS: Tuple[str, ...] = ("id", "name", "complete_name", "action", "sequence")
+
 
 def _is_unsubstituted(raw: str) -> bool:
     return raw.startswith("${") and raw.endswith("}")

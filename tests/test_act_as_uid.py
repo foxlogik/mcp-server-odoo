@@ -204,7 +204,9 @@ class TestFennekRegisteredTools:
     @pytest.mark.asyncio
     async def test_conflicting_tool_uid_is_clamped_to_sender(self):
         app, _, connection = _fennek_server()
-        connection.execute_kw_as_user.return_value = [{"id": 5, "name": "Pump"}]
+        connection.execute_kw_as_user.side_effect = lambda uid, model, method, args, kw: (
+            {"name": {"type": "char"}} if method == "fields_get" else [{"id": 5, "name": "Pump"}]
+        )
         await app.call_tool(
             "get_record",
             {"model": "res.partner", "record_id": 5, "fields": ["name"], "user_id": 1},
@@ -350,6 +352,109 @@ class TestFennekRegisteredTools:
         )
         methods = [c.args[2] for c in connection.execute_kw_as_user.call_args_list]
         assert "search" in methods
+
+    _SCHEMAS = {
+        "ir.ui.menu": {
+            "id": {"type": "integer"},
+            "name": {"type": "char"},
+            "complete_name": {"type": "char"},
+            "action": {"type": "reference"},
+            "parent_id": {"type": "many2one", "relation": "ir.ui.menu"},
+            "child_id": {"type": "one2many", "relation": "ir.ui.menu"},
+            "groups_id": {"type": "many2many", "relation": "res.groups"},
+        },
+        "res.groups": {
+            "id": {"type": "integer"},
+            "name": {"type": "char"},
+            "menu_access": {"type": "many2many", "relation": "ir.ui.menu"},
+        },
+        "foxlogik.tour.recorded": {
+            "id": {"type": "integer"},
+            "name": {"type": "char"},
+            "fennek_menu_id": {"type": "many2one", "relation": "ir.ui.menu"},
+        },
+    }
+
+    def _menu_schema_server(self, read_rows=None):
+        app, _, connection = _fennek_server()
+        connection.get_major_version.return_value = 17
+
+        def as_user(uid, model, method, args, kwargs):
+            if method == "fields_get":
+                return self._SCHEMAS[model]
+            return {
+                "search_count": 1,
+                "search": [3],
+                "read": read_rows or [{"id": 3, "name": "Timesheets"}],
+                "check_access_rights": True,
+                "read_group": [],
+            }[method]
+
+        connection.execute_kw_as_user.side_effect = as_user
+        return app, connection
+
+    def _reads(self, connection):
+        return [c for c in connection.execute_kw_as_user.call_args_list if c.args[2] == "read"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool, args",
+        [
+            ("aggregate_records", {"model": "res.groups", "groupby": ["menu_access"]}),
+            (
+                "search_records",
+                {"model": "res.groups", "domain": [["menu_access.name", "ilike", "Pay"]]},
+            ),
+            (
+                "search_records",
+                {"model": "ir.ui.menu", "domain": [["child_id.name", "=like", "P%"]]},
+            ),
+            (
+                "search_records",
+                {"model": "ir.ui.menu", "domain": [["groups_id.name", "ilike", "a"]]},
+            ),
+            ("search_records", {"model": "ir.ui.menu", "fields": ["parent_id"]}),
+            (
+                "get_record",
+                {"model": "foxlogik.tour.recorded", "record_id": 3, "fields": ["fennek_menu_id"]},
+            ),
+        ],
+    )
+    async def test_paths_that_reach_menus_refused(self, tool, args):
+        app, connection = self._menu_schema_server()
+        with pytest.raises(Exception, match="menu"):
+            await app.call_tool(tool, args)
+        assert not self._reads(connection)
+        methods = {c.args[2] for c in connection.execute_kw_as_user.call_args_list}
+        assert not methods & {"search", "search_count", "read_group", "formatted_read_group"}
+
+    @pytest.mark.asyncio
+    async def test_playbook_menu_name_search_still_works(self):
+        app, connection = self._menu_schema_server()
+        await app.call_tool(
+            "search_records",
+            {
+                "model": "ir.ui.menu",
+                "domain": [["name", "ilike", "time"]],
+                "fields": ["id", "complete_name", "action"],
+            },
+        )
+        assert self._reads(connection)[0].args[3][1] == ["id", "complete_name", "action"]
+
+    @pytest.mark.asyncio
+    async def test_default_menu_fields_are_plain(self):
+        app, connection = self._menu_schema_server()
+        await app.call_tool("search_records", {"model": "ir.ui.menu", "fields": ["__all__"]})
+        fetched = set(self._reads(connection)[0].args[3][1])
+        assert fetched and not fetched & {"parent_id", "child_id", "groups_id"}
+
+    @pytest.mark.asyncio
+    async def test_menu_links_left_out_of_a_full_read(self):
+        app, connection = self._menu_schema_server(read_rows=[{"id": 3, "name": "Tour"}])
+        await app.call_tool(
+            "get_record", {"model": "foxlogik.tour.recorded", "record_id": 3, "fields": ["__all__"]}
+        )
+        assert self._reads(connection)[0].args[3][1] == ["id", "name"]
 
     @pytest.mark.asyncio
     async def test_non_fennek_run_may_read_menu_by_id(self):
