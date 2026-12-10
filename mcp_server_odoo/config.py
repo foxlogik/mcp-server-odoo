@@ -302,7 +302,7 @@ def load_config(env_file: Optional[Path] = None) -> OdooConfig:
         locale=os.getenv("ODOO_LOCALE", "").strip() or None,
         yolo_mode=get_yolo_mode(),
         act_as_uid=act_as_uid,
-        fennek=parse_fennek_flag(os.getenv("FENNEK"), pinned=act_as_uid is not None),
+        fennek=parse_fennek_flag(os.getenv("FENNEK")),
         allowed_methods=parse_allowed_methods(os.getenv("ODOO_ALLOWED_METHODS")),
     )
 

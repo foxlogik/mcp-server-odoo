@@ -474,7 +474,7 @@ class TestFennekPolicyConfig:
         with pytest.raises(ValueError, match="FENNEK"):
             load_config()
 
-    @pytest.mark.parametrize("flag", ["", "0", "${FENNEK}"])
+    @pytest.mark.parametrize("flag", ["", "0"])
     def test_marker_off_values(self, fennek_env, flag):
         fennek_env.setenv("FENNEK", flag)
         fennek_env.delenv("ODOO_ACT_AS_UID")
@@ -482,6 +482,30 @@ class TestFennekPolicyConfig:
         config = load_config()
         assert config.fennek is False
         assert config.allowed_methods is None
+
+    def test_marker_unset_is_an_ordinary_launch(self, fennek_env):
+        fennek_env.delenv("FENNEK")
+        fennek_env.delenv("ODOO_ACT_AS_UID")
+        fennek_env.delenv("ODOO_ALLOWED_METHODS")
+        config = load_config()
+        assert config.fennek is False
+
+    def test_all_three_unresolved_refused(self, fennek_env):
+        # The launcher substituted nothing: the pin parser drops its literal,
+        # so the marker must refuse on its own, or the run starts unpinned
+        # with every tool.
+        fennek_env.setenv("FENNEK", "${FENNEK}")
+        fennek_env.setenv("ODOO_ACT_AS_UID", "${ODOO_ACT_AS_UID}")
+        fennek_env.setenv("ODOO_ALLOWED_METHODS", "${ODOO_ALLOWED_METHODS}")
+        with pytest.raises(ValueError, match="FENNEK was not substituted"):
+            load_config()
+
+    def test_unresolved_marker_on_unpinned_run_refused(self, fennek_env):
+        fennek_env.setenv("FENNEK", "${FENNEK}")
+        fennek_env.delenv("ODOO_ACT_AS_UID")
+        fennek_env.delenv("ODOO_ALLOWED_METHODS")
+        with pytest.raises(ValueError, match="FENNEK was not substituted"):
+            load_config()
 
     def test_non_fennek_run_may_carry_a_policy(self, fennek_env):
         fennek_env.delenv("FENNEK")
@@ -500,8 +524,6 @@ class TestFennekPolicyConfig:
             OdooConfig(url="http://localhost:8069", api_key="k", fennek=True, act_as_uid=42)
 
     def test_unsubstituted_marker_on_pinned_run_refused(self, fennek_env):
-        # A pinned run whose marker was never substituted may be a Fennek run
-        # that lost it: refusing beats running with every tool.
         fennek_env.setenv("FENNEK", "${FENNEK}")
         with pytest.raises(ValueError, match="FENNEK was not substituted"):
             load_config()
