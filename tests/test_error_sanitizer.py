@@ -188,8 +188,7 @@ class TestNewlineFreeAndPsycopgTails:
 
     def test_collapses_the_real_payload(self):
         assert ErrorSanitizer.extract_exception_tail(self.REAL) == (
-            "UndefinedColumn: column site_management_site.weather_display_type "
-            "does not exist"
+            "UndefinedColumn: column site_management_site.weather_display_type does not exist"
         )
 
     def test_sql_echo_and_caret_are_dropped(self):
@@ -198,25 +197,34 @@ class TestNewlineFreeAndPsycopgTails:
         assert not tail.endswith("^")
 
     def test_dotted_psycopg_type_is_recognised_with_newlines_too(self):
-        assert ErrorSanitizer.extract_exception_tail(
-            'Traceback (most recent call last):\n  File "x.py", line 1\n'
-            'psycopg2.errors.NotNullViolation: null value in column "name"'
-        ) == 'NotNullViolation: null value in column "name"'
+        assert (
+            ErrorSanitizer.extract_exception_tail(
+                'Traceback (most recent call last):\n  File "x.py", line 1\n'
+                'psycopg2.errors.NotNullViolation: null value in column "name"'
+            )
+            == 'NotNullViolation: null value in column "name"'
+        )
 
     def test_last_exception_wins_when_several_appear(self):
         # Frames can quote an earlier exception; the one the traceback ended on
         # is the cause.
-        assert ErrorSanitizer.extract_exception_tail(
-            "file, in dispatch_rpc raise ValueError: inner "
-            "file, in execute_kw psycopg2.errors.UndefinedTable: relation x does not exist"
-        ) == "UndefinedTable: relation x does not exist"
+        assert (
+            ErrorSanitizer.extract_exception_tail(
+                "file, in dispatch_rpc raise ValueError: inner "
+                "file, in execute_kw psycopg2.errors.UndefinedTable: relation x does not exist"
+            )
+            == "UndefinedTable: relation x does not exist"
+        )
 
     def test_call_frames_are_not_mistaken_for_exceptions(self):
         # odoo.api.call_kw is a dotted path too — lowercase after the last dot is
         # what keeps the dotted branch from matching it.
-        assert ErrorSanitizer.extract_exception_tail(
-            "file, in dispatch_rpc\nfile, in odoo.api.call_kw: recs, method"
-        ) is None
+        assert (
+            ErrorSanitizer.extract_exception_tail(
+                "file, in dispatch_rpc\nfile, in odoo.api.call_kw: recs, method"
+            )
+            is None
+        )
 
     def test_non_traceback_text_still_passes_through(self):
         assert ErrorSanitizer.extract_exception_tail("Invalid field 'date' in request") is None

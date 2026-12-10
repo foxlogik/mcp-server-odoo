@@ -193,14 +193,13 @@ class OdooToolHandler:
             if user_id is not None and user_id != pinned:
                 logger.warning(
                     "MCP session pinned to uid=%s; ignoring model-supplied user_id=%s",
-                    pinned, user_id,
+                    pinned,
+                    user_id,
                 )
             return pinned
         return user_id
 
-    def _resolve_record_id(
-        self, record_id: Optional[int], res_id: Optional[int]
-    ) -> int:
+    def _resolve_record_id(self, record_id: Optional[int], res_id: Optional[int]) -> int:
         """Accept res_id as an alias for record_id.
 
         Callers that have just been reading chatter carry Odoo's own naming
@@ -518,9 +517,7 @@ class OdooToolHandler:
             kwargs: Dict[str, Any] = {}
             if attributes:
                 kwargs["attributes"] = attributes
-            return self.connection.execute_kw_as_user(
-                user_id, model, "fields_get", [], kwargs
-            )
+            return self.connection.execute_kw_as_user(user_id, model, "fields_get", [], kwargs)
         return self.connection.fields_get(model, attributes=attributes)
 
     def _refuse_fennek_direct_read(self, model: str) -> None:
@@ -720,7 +717,13 @@ class OdooToolHandler:
                 Search results with records, total count, and pagination info
             """
             result = await self._handle_search_tool(
-                model, domain, fields, limit, offset, order, ctx,
+                model,
+                domain,
+                fields,
+                limit,
+                offset,
+                order,
+                ctx,
                 user_id=self._effective_user_id(user_id),
             )
             return SearchResult(**result)
@@ -1047,7 +1050,11 @@ class OdooToolHandler:
                 The raw return value of the method, wrapped with success/message.
             """
             result = await self._handle_call_method_tool(
-                model, method, args, kwargs, ctx,
+                model,
+                method,
+                args,
+                kwargs,
+                ctx,
                 user_id=self._effective_user_id(user_id),
             )
             return CallMethodResult(**result)
@@ -1903,7 +1910,9 @@ class OdooToolHandler:
                     raise ValidationError("No values provided for record creation")
 
                 # Reject unknown field names before the write, naming the real ones.
-                self._guard_fields(model, list(values.keys()), user_id=user_id, context="value fields")
+                self._guard_fields(
+                    model, list(values.keys()), user_id=user_id, context="value fields"
+                )
 
                 # Create the record
                 if user_id is not None:
@@ -1977,7 +1986,9 @@ class OdooToolHandler:
                     raise ValidationError("No values provided for record update")
 
                 # Reject unknown field names before the write, naming the real ones.
-                self._guard_fields(model, list(values.keys()), user_id=user_id, context="value fields")
+                self._guard_fields(
+                    model, list(values.keys()), user_id=user_id, context="value fields"
+                )
 
                 # Check if record exists (only fetch ID to verify existence)
                 if user_id is not None:
@@ -2603,7 +2614,9 @@ class _FennekToolFilter:
 
     def tool(self, **kwargs):
         register = self._app.tool(**kwargs)
-        return lambda fn: register(fn) if (kwargs.get("name") or fn.__name__) in FENNEK_TOOLS else fn
+        return lambda fn: (
+            register(fn) if (kwargs.get("name") or fn.__name__) in FENNEK_TOOLS else fn
+        )
 
 
 def register_tools(

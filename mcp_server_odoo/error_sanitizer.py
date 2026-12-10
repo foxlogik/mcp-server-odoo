@@ -183,7 +183,7 @@ class ErrorSanitizer:
         starts = [m.start() for m in _EXCEPTION_ANYWHERE.finditer(message)]
         if not starts:
             return None
-        match = _EXCEPTION_LINE.match(message[starts[-1]:].strip())
+        match = _EXCEPTION_LINE.match(message[starts[-1] :].strip())
         return cls._format_exception_tail(match) if match else None
 
     @staticmethod

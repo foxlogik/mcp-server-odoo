@@ -185,7 +185,9 @@ def normalize_domain(domain: Any, model: str = "") -> List[Any]:
         if len(element) == 1 and isinstance(element[0], str):
             operator = _unescape(element[0])
             if operator in PREFIX_OPERATORS:
-                logger.debug("Repaired wrapped domain operator %r at position %d", operator, position)
+                logger.debug(
+                    "Repaired wrapped domain operator %r at position %d", operator, position
+                )
                 normalized.append(operator)
                 continue
 

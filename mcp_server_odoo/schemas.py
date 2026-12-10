@@ -187,9 +187,7 @@ class DefaultsResult(BaseModel):
     defaults: Dict[str, Any] = Field(
         description="Default values keyed by field name (default_get output)"
     )
-    user_scoped: bool = Field(
-        description="True when defaults were computed for a specific user"
-    )
+    user_scoped: bool = Field(description="True when defaults were computed for a specific user")
 
 
 # --- Check Access ---

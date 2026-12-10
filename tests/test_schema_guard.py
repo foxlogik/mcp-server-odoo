@@ -133,7 +133,9 @@ class TestSuggestions:
 
 class TestValidateFields:
     def test_known_fields_pass(self):
-        validate_fields("daily_construction.report", ["id", "name", "report_date"], DCR_REPORT_FIELDS)
+        validate_fields(
+            "daily_construction.report", ["id", "name", "report_date"], DCR_REPORT_FIELDS
+        )
 
     def test_id_always_valid(self):
         validate_fields("daily_construction.report", ["id"], {"name": {}})
