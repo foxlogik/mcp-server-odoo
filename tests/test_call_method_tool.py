@@ -119,3 +119,41 @@ class TestCallMethodTool:
             await tool_handler._handle_call_method_tool(
                 "bpm.process", "validate_bpmn_xml", '{"a": 1}', None
             )
+
+    # Task 5772: the GTM prospecting tools run as the pinned user and need write.
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "method,args",
+        [
+            ("score_company", [42]),
+            ("find_people", [42]),
+            ("reveal_email", [7]),
+            ("enroll_in_sequence", [7, 3]),
+            ("draft_outreach", [7]),
+        ],
+    )
+    async def test_gtm_tool_runs_as_user_with_write_check(
+        self, tool_handler, mock_connection, mock_access_controller, method, args
+    ):
+        mock_connection.execute_kw_as_user.return_value = {"status": "ok"}
+
+        result = await tool_handler._handle_call_method_tool(
+            "foxlogik.gtm.tools", method, args, None, user_id=139
+        )
+
+        assert result["success"] is True
+        mock_access_controller.validate_model_access.assert_called_once_with(
+            "foxlogik.gtm.tools", "write"
+        )
+        mock_connection.execute_kw_as_user.assert_called_once_with(
+            139, "foxlogik.gtm.tools", method, args, {}
+        )
+
+    @pytest.mark.asyncio
+    async def test_other_gtm_tool_methods_stay_closed(self, tool_handler, mock_connection):
+        """add_job_signal and the list tools are not exposed."""
+        with pytest.raises(ValidationError, match="not callable"):
+            await tool_handler._handle_call_method_tool(
+                "foxlogik.gtm.tools", "add_job_signal", ["https://x"], None
+            )
+        mock_connection.execute_kw.assert_not_called()

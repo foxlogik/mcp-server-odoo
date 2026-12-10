@@ -72,6 +72,19 @@ METHOD_CALL_ALLOWLIST: Dict[str, set] = {
         "fennek_show_me",
         "fennek_log_lookup",
     },
+    # GTM prospecting tools (Foxlogik module foxlogik_gtm_copilot, task 5772).
+    # Each runs as the pinned user and calls the same button an employee
+    # clicks, so that user's access rights, the qualified-company gate and the
+    # daily Find People and email-reveal limits all apply. find_people only
+    # searches when called with confirm=True; enroll_in_sequence always holds
+    # the enrollment for review unless the user has the send right.
+    "foxlogik.gtm.tools": {
+        "score_company",
+        "find_people",
+        "reveal_email",
+        "enroll_in_sequence",
+        "draft_outreach",
+    },
 }
 
 # Minimum model operation each allowlisted method requires, for access-control
@@ -81,6 +94,11 @@ METHOD_REQUIRED_OPERATION: Dict[tuple, str] = {
     ("bpm.process", "validate_bpmn_xml"): "read",
     ("bpm.process", "get_builder_reference"): "read",
     ("bpm.process", "create_draft_process_from_spec"): "create",
+    ("foxlogik.gtm.tools", "score_company"): "write",
+    ("foxlogik.gtm.tools", "find_people"): "write",
+    ("foxlogik.gtm.tools", "reveal_email"): "write",
+    ("foxlogik.gtm.tools", "enroll_in_sequence"): "write",
+    ("foxlogik.gtm.tools", "draft_outreach"): "write",
 }
 
 # Compact default attribute set for get_fields — full fields_get output is very
@@ -937,6 +955,14 @@ class OdooToolHandler:
                 - bpm.process.get_builder_reference(model_name)
                 - bpm.process.validate_bpmn_xml(xml_str, model_name=None)
                 - bpm.process.create_draft_process_from_spec(spec)
+                - foxlogik.gtm.tools.score_company(company_id)
+                - foxlogik.gtm.tools.find_people(company_id, confirm=False)
+                  (without confirm: people and credit estimate only)
+                - foxlogik.gtm.tools.reveal_email(prospect_id)
+                - foxlogik.gtm.tools.enroll_in_sequence(prospect_id, sequence_id)
+                  (held for review unless the user may send)
+                - foxlogik.gtm.tools.draft_outreach(prospect_id, context_note=None,
+                  channel=None)
 
             Args:
                 model: The Odoo model name (e.g. 'bpm.process').
