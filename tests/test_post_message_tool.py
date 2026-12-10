@@ -44,13 +44,9 @@ class TestPostMessageTool:
         return OdooToolHandler(mock_app, mock_connection, mock_access_controller, mock_config)
 
     @pytest.mark.asyncio
-    async def test_posts_through_proxy_and_returns_message_id(
-        self, tool_handler, mock_connection
-    ):
+    async def test_posts_through_proxy_and_returns_message_id(self, tool_handler, mock_connection):
         """The call goes to the proxy helper, not to message_post directly."""
-        result = await tool_handler._handle_post_message_tool(
-            "project.task", 3661, "<p>hello</p>"
-        )
+        result = await tool_handler._handle_post_message_tool("project.task", 3661, "<p>hello</p>")
 
         assert result["success"] is True
         assert result["message_id"] == 4242
@@ -96,9 +92,7 @@ class TestPostMessageTool:
         assert args[3] == {"user_id": 12}
 
     @pytest.mark.asyncio
-    async def test_omitted_optionals_are_absent_not_null(
-        self, tool_handler, mock_connection
-    ):
+    async def test_omitted_optionals_are_absent_not_null(self, tool_handler, mock_connection):
         """message_post treats an explicit None differently from an absent key."""
         await tool_handler._handle_post_message_tool("project.task", 3661, "hi")
 
@@ -108,9 +102,7 @@ class TestPostMessageTool:
         assert "author_id" not in values
 
     @pytest.mark.asyncio
-    async def test_empty_body_rejected_before_the_call(
-        self, tool_handler, mock_connection
-    ):
+    async def test_empty_body_rejected_before_the_call(self, tool_handler, mock_connection):
         with pytest.raises(ValidationError):
             await tool_handler._handle_post_message_tool("project.task", 3661, "   ")
         mock_connection.execute_kw.assert_not_called()
@@ -122,9 +114,7 @@ class TestPostMessageTool:
             await tool_handler._handle_post_message_tool("project.task", 3661, "hi")
 
     @pytest.mark.asyncio
-    async def test_missing_proxy_module_names_the_fix(
-        self, tool_handler, mock_connection
-    ):
+    async def test_missing_proxy_module_names_the_fix(self, tool_handler, mock_connection):
         mock_connection.execute_kw.side_effect = OdooConnectionError(
             "Operation failed: 'res.users' object has no attribute 'mcp_post_message'"
         )

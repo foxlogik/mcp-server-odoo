@@ -20,6 +20,13 @@ from .error_handling import (
     ValidationError,
 )
 from .error_sanitizer import ErrorSanitizer
+from .fennek_policy import (
+    FENNEK_MENU_FIELDS,
+    FENNEK_MENU_MODEL,
+    FENNEK_METHOD_CEILING,
+    FENNEK_SEARCH_ONLY_MODELS,
+    FENNEK_TOOLS,
+)
 from .logging_config import get_logger, perf_logger
 from .odoo_connection import OdooConnection, OdooConnectionError
 from .schema_guard import (
@@ -81,6 +88,8 @@ METHOD_REQUIRED_OPERATION: Dict[tuple, str] = {
     ("bpm.process", "validate_bpmn_xml"): "read",
     ("bpm.process", "get_builder_reference"): "read",
     ("bpm.process", "create_draft_process_from_spec"): "create",
+    # Writes the lookup log row, so it needs write, never just read.
+    ("ir.ui.menu", "fennek_log_lookup"): "write",
 }
 
 # Compact default attribute set for get_fields — full fields_get output is very
@@ -160,9 +169,15 @@ class OdooToolHandler:
         self.connection = connection
         self.access_controller = access_controller
         self.config = config
+        # Pinned runs: field types per (uid, model), for date formatting.
+        self._sender_field_types: Dict[tuple, Dict[str, Any]] = {}
 
-        # Register tools
+        # Register tools. A Fennek run registers only FENNEK_TOOLS; the rest
+        # never exist for it, so no argument or mode can reach them.
+        if config.fennek:
+            self.app = _FennekToolFilter(app)
         self._register_tools()
+        self.app = app
 
     def _effective_user_id(self, user_id: Optional[int]) -> Optional[int]:
         """Resolve the user id every tool call actually executes as.
@@ -178,14 +193,13 @@ class OdooToolHandler:
             if user_id is not None and user_id != pinned:
                 logger.warning(
                     "MCP session pinned to uid=%s; ignoring model-supplied user_id=%s",
-                    pinned, user_id,
+                    pinned,
+                    user_id,
                 )
             return pinned
         return user_id
 
-    def _resolve_record_id(
-        self, record_id: Optional[int], res_id: Optional[int]
-    ) -> int:
+    def _resolve_record_id(self, record_id: Optional[int], res_id: Optional[int]) -> int:
         """Accept res_id as an alias for record_id.
 
         Callers that have just been reading chatter carry Odoo's own naming
@@ -324,7 +338,18 @@ class OdooToolHandler:
         # First try to get field metadata
         fields_info = None
         try:
-            fields_info = self.connection.fields_get(model)
+            uid = self.config.act_as_uid
+            if uid is None:
+                fields_info = self.connection.fields_get(model)
+            else:
+                # Pinned runs read field types as the sender, never the service
+                # account; once per model, not once per formatted record.
+                key = (uid, model)
+                if key not in self._sender_field_types:
+                    self._sender_field_types[key] = self._fields_get_for(
+                        model, uid, attributes=["type"]
+                    )
+                fields_info = self._sender_field_types[key]
         except Exception:
             # Field metadata unavailable, will use fallback detection
             pass
@@ -488,13 +513,79 @@ class OdooToolHandler:
         subsequent pinned read fail with AccessError for normal users.
         """
         if user_id is not None:
+            self._check_sender_can_read(model, user_id)
             kwargs: Dict[str, Any] = {}
             if attributes:
                 kwargs["attributes"] = attributes
-            return self.connection.execute_kw_as_user(
-                user_id, model, "fields_get", [], kwargs
-            )
+            return self.connection.execute_kw_as_user(user_id, model, "fields_get", [], kwargs)
         return self.connection.fields_get(model, attributes=attributes)
+
+    def _refuse_fennek_direct_read(self, model: str) -> None:
+        """A Fennek run reads search-only models (menus) through search alone."""
+        if self.config.fennek and model in FENNEK_SEARCH_ONLY_MODELS:
+            raise ValidationError(
+                f"Read {model} with search_records or the menu helpers; a direct "
+                "read or grouping would show menus the person can not see."
+            )
+
+    def _path_reaches_menus(
+        self, model: str, path: str, user_id: Optional[int], schemas: Dict[str, Any]
+    ) -> bool:
+        """Whether a field path ("a.b", "a:month") leads to menus outside the plain fields."""
+        current = model
+        for name in path.split(":", 1)[0].split("."):
+            if current == FENNEK_MENU_MODEL:
+                return name not in FENNEK_MENU_FIELDS
+            if current not in schemas:
+                schemas[current] = self._schema_for(current, user_id) or {}
+            info = schemas[current].get(name) or {}
+            current = info.get("relation")
+            if not current:
+                return False
+            if current == FENNEK_MENU_MODEL:
+                return True
+        return False
+
+    def _refuse_fennek_menu_paths(
+        self, model: str, paths: List[str], user_id: Optional[int]
+    ) -> None:
+        """A Fennek run filters, groups and reads menus only by their plain fields."""
+        if not self.config.fennek:
+            return
+        schemas: Dict[str, Any] = {}
+        for path in paths:
+            if path != "__all__" and self._path_reaches_menus(model, path, user_id, schemas):
+                raise ValidationError(
+                    f"{path!r} leads to menus; look menus up with search_records on "
+                    f"{FENNEK_MENU_MODEL} by name, complete_name or action, or with the menu helpers."
+                )
+
+    def _fennek_fields_to_read(
+        self, model: str, fields: Optional[List[str]], user_id: Optional[int]
+    ) -> Optional[List[str]]:
+        """The fields a Fennek run reads: never a link to menus. None (all) becomes a list."""
+        if not self.config.fennek:
+            return fields
+        if model == FENNEK_MENU_MODEL:
+            return [f for f in (fields or FENNEK_MENU_FIELDS) if f in FENNEK_MENU_FIELDS]
+        schema = self._schema_for(model, user_id)
+        if schema is None:
+            return fields
+        names = fields if fields is not None else list(schema)
+        return [f for f in names if (schema.get(f) or {}).get("relation") != FENNEK_MENU_MODEL]
+
+    def _check_sender_can_read(self, model: str, user_id: int) -> None:
+        """Refuse field metadata for a model the user may not read.
+
+        fields_get itself only hides grouped fields; it answers for any model,
+        and a proxy from before its own fields_get guard does not check. So the
+        check runs on every fetch: access revoked mid-run takes effect at once.
+        """
+        allowed = self.connection.execute_kw_as_user(
+            user_id, model, "check_access_rights", ["read"], {"raise_exception": False}
+        )
+        if not allowed:
+            raise AccessControlError(f"You do not have read access to {model}.")
 
     def _get_smart_default_fields(
         self, model: str, user_id: Optional[int] = None
@@ -626,7 +717,13 @@ class OdooToolHandler:
                 Search results with records, total count, and pagination info
             """
             result = await self._handle_search_tool(
-                model, domain, fields, limit, offset, order, ctx,
+                model,
+                domain,
+                fields,
+                limit,
+                offset,
+                order,
+                ctx,
                 user_id=self._effective_user_id(user_id),
             )
             return SearchResult(**result)
@@ -953,7 +1050,11 @@ class OdooToolHandler:
                 The raw return value of the method, wrapped with success/message.
             """
             result = await self._handle_call_method_tool(
-                model, method, args, kwargs, ctx,
+                model,
+                method,
+                args,
+                kwargs,
+                ctx,
                 user_id=self._effective_user_id(user_id),
             )
             return CallMethodResult(**result)
@@ -1261,6 +1362,14 @@ class OdooToolHandler:
                     user_id=user_id,
                     filtered=domain_field_names(parsed_domain),
                 )
+                self._refuse_fennek_menu_paths(
+                    model,
+                    [
+                        *(parsed_fields if isinstance(parsed_fields, list) else []),
+                        *domain_field_names(parsed_domain),
+                    ],
+                    user_id,
+                )
 
                 # Set defaults
                 if limit <= 0 or limit > self.config.max_limit:
@@ -1309,6 +1418,7 @@ class OdooToolHandler:
                         f"Fetching ALL fields for {model} — may be slow or cause serialization errors",
                     )
                     logger.debug(f"Fetching all fields for {model} search")
+                fields_to_fetch = self._fennek_fields_to_read(model, fields_to_fetch, user_id)
 
                 # Read records
                 records = []
@@ -1351,6 +1461,7 @@ class OdooToolHandler:
         """Handle get record tool request."""
         try:
             with perf_logger.track_operation("tool_get_record", model=model):
+                self._refuse_fennek_direct_read(model)
                 # Check model access
                 self.access_controller.validate_model_access(model, "read")
                 await self._ctx_info(ctx, f"Getting {model}/{record_id}...")
@@ -1382,6 +1493,8 @@ class OdooToolHandler:
                     # Specific fields requested
                     self._guard_fields(model, fields, user_id=user_id)
                     logger.debug(f"Fetching specific fields for {model}: {fields}")
+                    self._refuse_fennek_menu_paths(model, fields, user_id)
+                fields_to_fetch = self._fennek_fields_to_read(model, fields_to_fetch, user_id)
 
                 # Read the record
                 if user_id is not None:
@@ -1797,7 +1910,9 @@ class OdooToolHandler:
                     raise ValidationError("No values provided for record creation")
 
                 # Reject unknown field names before the write, naming the real ones.
-                self._guard_fields(model, list(values.keys()), user_id=user_id, context="value fields")
+                self._guard_fields(
+                    model, list(values.keys()), user_id=user_id, context="value fields"
+                )
 
                 # Create the record
                 if user_id is not None:
@@ -1871,7 +1986,9 @@ class OdooToolHandler:
                     raise ValidationError("No values provided for record update")
 
                 # Reject unknown field names before the write, naming the real ones.
-                self._guard_fields(model, list(values.keys()), user_id=user_id, context="value fields")
+                self._guard_fields(
+                    model, list(values.keys()), user_id=user_id, context="value fields"
+                )
 
                 # Check if record exists (only fetch ID to verify existence)
                 if user_id is not None:
@@ -2115,6 +2232,14 @@ class OdooToolHandler:
                         f"Method '{method}' is not callable on '{model}' via call_method. "
                         f"Allowed methods for this model: {sorted(allowed) or 'none'}."
                     )
+                # Per-run grant (ODOO_ALLOWED_METHODS) and, for Fennek, the
+                # fixed ceiling. Both are exact (model, method) pairs.
+                pair = (model, method)
+                if self.config.fennek and pair not in FENNEK_METHOD_CEILING:
+                    raise ValidationError(f"{model}.{method} is not available in this chat.")
+                granted = self.config.allowed_methods
+                if granted is not None and pair not in granted:
+                    raise ValidationError(f"{model}.{method} is not granted for this run.")
 
                 # Access control — the model must be MCP-enabled for the operation
                 # this method implies (read for inspectors, create for the builder).
@@ -2126,6 +2251,11 @@ class OdooToolHandler:
 
                 call_args = self._coerce_json(args, default=[], name="args", expect=list)
                 call_kwargs = self._coerce_json(kwargs, default={}, name="kwargs", expect=dict)
+                if self.config.fennek and "context" in call_kwargs:
+                    # The proxy merges a caller's context into the call, and
+                    # ir.ui.menu.full_list there switches off Odoo's menu
+                    # visibility filter inside the helpers.
+                    raise ValidationError("A context is not accepted in this chat.")
 
                 await self._ctx_info(ctx, f"Calling {model}.{method}()...")
 
@@ -2346,6 +2476,7 @@ class OdooToolHandler:
         """Handle aggregate_records tool request."""
         try:
             with perf_logger.track_operation("tool_aggregate_records", model=model):
+                self._refuse_fennek_direct_read(model)
                 # Same gate as search_records: model must be MCP-readable.
                 self.access_controller.validate_model_access(model, "read")
                 await self._ctx_info(ctx, f"Aggregating {model}...")
@@ -2367,6 +2498,15 @@ class OdooToolHandler:
                     grouped=[g.split(":", 1)[0] for g in groupby_list],
                     aggregated=[a.split(":", 1)[0] for a in effective_aggregates if a != "__count"],
                     filtered=domain_field_names(parsed_domain),
+                )
+                self._refuse_fennek_menu_paths(
+                    model,
+                    [
+                        *groupby_list,
+                        *(a.split(":", 1)[0] for a in effective_aggregates if a != "__count"),
+                        *domain_field_names(parsed_domain),
+                    ],
+                    user_id,
                 )
                 self._check_aggregate_types(model, effective_aggregates, user_id=user_id)
 
@@ -2460,6 +2600,23 @@ class OdooToolHandler:
                     model, user_id, f"Aggregation failed: {sanitized_msg}"
                 )
             ) from e
+
+
+class _FennekToolFilter:
+    """Stands in for the app while a Fennek run registers its tools.
+
+    Only functions named in FENNEK_TOOLS reach the real app; every other tool
+    function is left unregistered.
+    """
+
+    def __init__(self, app: FastMCP):
+        self._app = app
+
+    def tool(self, **kwargs):
+        register = self._app.tool(**kwargs)
+        return lambda fn: (
+            register(fn) if (kwargs.get("name") or fn.__name__) in FENNEK_TOOLS else fn
+        )
 
 
 def register_tools(

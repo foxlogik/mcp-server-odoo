@@ -8,9 +8,11 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Literal, Optional
+from typing import Dict, FrozenSet, Literal, Optional, Tuple
 
 from dotenv import load_dotenv
+
+from .fennek_policy import parse_allowed_methods, parse_fennek_flag
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,11 @@ class OdooConfig:
     # regardless of the admin service account the connection authenticates as.
     # None means "not pinned" (the trusted-automation / admin default).
     act_as_uid: Optional[int] = None
+
+    # Fennek run policy (see fennek_policy.py). fennek=True requires a pin and
+    # a method grant; allowed_methods=None means no per-run grant was given.
+    fennek: bool = False
+    allowed_methods: Optional[FrozenSet[Tuple[str, str]]] = None
 
     def __post_init__(self):
         """Validate configuration after initialization."""
@@ -113,6 +120,20 @@ class OdooConfig:
         # Validate port
         if self.port <= 0 or self.port > 65535:
             raise ValueError("Port must be between 1 and 65535")
+
+        # A Fennek run must be pinned to its sender and carry its method grant.
+        # Refusing here stops startup before any tool or resource exists.
+        if self.fennek:
+            if self.act_as_uid is None or self.act_as_uid <= 0:
+                raise ValueError("FENNEK=1 requires ODOO_ACT_AS_UID set to the sender's user id.")
+            if self.allowed_methods is None:
+                raise ValueError(
+                    "FENNEK=1 requires ODOO_ALLOWED_METHODS (a JSON list; [] denies all)."
+                )
+            # Over HTTP the startup sender check would run per client session
+            # while the process keeps serving; a Fennek run is one stdio child.
+            if self.transport != "stdio":
+                raise ValueError("FENNEK=1 runs only over the stdio transport.")
 
     @property
     def uses_api_key(self) -> bool:
@@ -262,6 +283,8 @@ def load_config(env_file: Optional[Path] = None) -> OdooConfig:
             # Invalid value - will be caught by validation
             return yolo_env
 
+    act_as_uid = get_act_as_uid()
+
     # Create configuration
     config = OdooConfig(
         url=os.getenv("ODOO_URL", "").strip(),
@@ -278,7 +301,9 @@ def load_config(env_file: Optional[Path] = None) -> OdooConfig:
         port=get_int_env("ODOO_MCP_PORT", 8000),
         locale=os.getenv("ODOO_LOCALE", "").strip() or None,
         yolo_mode=get_yolo_mode(),
-        act_as_uid=get_act_as_uid(),
+        act_as_uid=act_as_uid,
+        fennek=parse_fennek_flag(os.getenv("FENNEK")),
+        allowed_methods=parse_allowed_methods(os.getenv("ODOO_ALLOWED_METHODS")),
     )
 
     return config

@@ -46,7 +46,10 @@ CLASSES = [
     ("tool-missing", r"No such tool available"),
     ("harness-permission", r"requested permissions to use"),
     ("invalid-field", r"Invalid field"),
-    ("access-denied", r"not allowed to access|top-secret records|AccessError|doesn't have '\w+' access"),
+    (
+        "access-denied",
+        r"not allowed to access|top-secret records|AccessError|doesn't have '\w+' access",
+    ),
     ("impersonation", r"Only system administrators may use MCP user impersonation"),
     ("method-not-allowed", r"is not callable on .* via call_method"),
     ("record-missing", r"Record not found|MissingError"),
@@ -80,7 +83,9 @@ def flatten(content) -> str:
         for block in content:
             if isinstance(block, dict):
                 parts.append(
-                    block.get("text", "") if block.get("type") == "text" else json.dumps(block)[:4000]
+                    block.get("text", "")
+                    if block.get("type") == "text"
+                    else json.dumps(block)[:4000]
                 )
             else:
                 parts.append(str(block))
@@ -131,7 +136,11 @@ def _scan(path: str) -> list:
                 elif block.get("type") == "tool_result" and block.get("tool_use_id") in calls:
                     tool, args = calls[block["tool_use_id"]]
                     text = flatten(block.get("content"))
-                    if SUCCESS_HEAD.match(text) or '"success": true' in text or '"success":true' in text:
+                    if (
+                        SUCCESS_HEAD.match(text)
+                        or '"success": true' in text
+                        or '"success":true' in text
+                    ):
                         continue
                     parts = tool.split("__")
                     found.append(

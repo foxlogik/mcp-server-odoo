@@ -400,3 +400,146 @@ class TestYoloMode:
             monkeypatch.setenv("ODOO_YOLO", value)
             config = load_config()
             assert config.yolo_mode == "true"
+
+
+class TestFennekPolicyConfig:
+    """FENNEK=1 launches need a valid sender pin and method grant, or never start."""
+
+    @pytest.fixture
+    def fennek_env(self, monkeypatch):
+        monkeypatch.setenv("ODOO_URL", "http://localhost:8069")
+        monkeypatch.setenv("ODOO_API_KEY", "test-key")
+        monkeypatch.setenv("FENNEK", "1")
+        monkeypatch.setenv("ODOO_ACT_AS_UID", "42")
+        monkeypatch.setenv("ODOO_ALLOWED_METHODS", '["ir.ui.menu.fennek_find"]')
+        return monkeypatch
+
+    def test_valid_fennek_launch(self, fennek_env):
+        config = load_config()
+        assert config.fennek is True
+        assert config.act_as_uid == 42
+        assert config.allowed_methods == frozenset({("ir.ui.menu", "fennek_find")})
+
+    def test_empty_policy_is_deny_all(self, fennek_env):
+        fennek_env.setenv("ODOO_ALLOWED_METHODS", "[]")
+        config = load_config()
+        assert config.allowed_methods == frozenset()
+
+    @pytest.mark.parametrize("pin", ["", "${ODOO_ACT_AS_UID}"])
+    def test_missing_pin_refused(self, fennek_env, pin):
+        fennek_env.setenv("ODOO_ACT_AS_UID", pin)
+        with pytest.raises(ValueError, match="FENNEK=1 requires ODOO_ACT_AS_UID"):
+            load_config()
+
+    @pytest.mark.parametrize("pin", ["0", "-1", "abc", "4.2"])
+    def test_invalid_pin_refused(self, fennek_env, pin):
+        fennek_env.setenv("ODOO_ACT_AS_UID", pin)
+        with pytest.raises(ValueError, match="ODOO_ACT_AS_UID"):
+            load_config()
+
+    @pytest.mark.parametrize("policy", ["", "${ODOO_ALLOWED_METHODS}"])
+    def test_missing_policy_refused(self, fennek_env, policy):
+        fennek_env.setenv("ODOO_ALLOWED_METHODS", policy)
+        with pytest.raises(ValueError, match="FENNEK=1 requires ODOO_ALLOWED_METHODS"):
+            load_config()
+
+    def test_policy_unset_refused(self, fennek_env):
+        fennek_env.delenv("ODOO_ALLOWED_METHODS")
+        with pytest.raises(ValueError, match="FENNEK=1 requires ODOO_ALLOWED_METHODS"):
+            load_config()
+
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            "not json",
+            '{"ir.ui.menu": ["fennek_find"]}',
+            '"ir.ui.menu.fennek_find"',
+            "[1]",
+            '["fennek_find"]',
+            '[".fennek_find"]',
+            '["ir.ui.menu."]',
+            '["ir.ui.menu.fennek find"]',
+            '[" ir.ui.menu.fennek_find"]',
+            '["IR.UI.MENU.fennek_find"]',
+        ],
+    )
+    def test_malformed_policy_refused(self, fennek_env, policy):
+        fennek_env.setenv("ODOO_ALLOWED_METHODS", policy)
+        with pytest.raises(ValueError, match="ODOO_ALLOWED_METHODS"):
+            load_config()
+
+    @pytest.mark.parametrize("flag", ["yes", "true", "2", "on"])
+    def test_garbled_marker_refused(self, fennek_env, flag):
+        fennek_env.setenv("FENNEK", flag)
+        with pytest.raises(ValueError, match="FENNEK"):
+            load_config()
+
+    @pytest.mark.parametrize("flag", ["", "0"])
+    def test_marker_off_values(self, fennek_env, flag):
+        fennek_env.setenv("FENNEK", flag)
+        fennek_env.delenv("ODOO_ACT_AS_UID")
+        fennek_env.delenv("ODOO_ALLOWED_METHODS")
+        config = load_config()
+        assert config.fennek is False
+        assert config.allowed_methods is None
+
+    def test_marker_unset_is_an_ordinary_launch(self, fennek_env):
+        fennek_env.delenv("FENNEK")
+        fennek_env.delenv("ODOO_ACT_AS_UID")
+        fennek_env.delenv("ODOO_ALLOWED_METHODS")
+        config = load_config()
+        assert config.fennek is False
+
+    def test_all_three_unresolved_refused(self, fennek_env):
+        # The launcher substituted nothing: the pin parser drops its literal,
+        # so the marker must refuse on its own, or the run starts unpinned
+        # with every tool.
+        fennek_env.setenv("FENNEK", "${FENNEK}")
+        fennek_env.setenv("ODOO_ACT_AS_UID", "${ODOO_ACT_AS_UID}")
+        fennek_env.setenv("ODOO_ALLOWED_METHODS", "${ODOO_ALLOWED_METHODS}")
+        with pytest.raises(ValueError, match="FENNEK was not substituted"):
+            load_config()
+
+    def test_unresolved_marker_on_unpinned_run_refused(self, fennek_env):
+        fennek_env.setenv("FENNEK", "${FENNEK}")
+        fennek_env.delenv("ODOO_ACT_AS_UID")
+        fennek_env.delenv("ODOO_ALLOWED_METHODS")
+        with pytest.raises(ValueError, match="FENNEK was not substituted"):
+            load_config()
+
+    def test_non_fennek_run_may_carry_a_policy(self, fennek_env):
+        fennek_env.delenv("FENNEK")
+        fennek_env.setenv("ODOO_ACT_AS_UID", "")
+        config = load_config()
+        assert config.fennek is False
+        assert config.act_as_uid is None
+        assert config.allowed_methods == frozenset({("ir.ui.menu", "fennek_find")})
+
+    def test_direct_construction_enforces_the_same_rule(self):
+        with pytest.raises(ValueError, match="ODOO_ACT_AS_UID"):
+            OdooConfig(
+                url="http://localhost:8069", api_key="k", fennek=True, allowed_methods=frozenset()
+            )
+        with pytest.raises(ValueError, match="ODOO_ALLOWED_METHODS"):
+            OdooConfig(url="http://localhost:8069", api_key="k", fennek=True, act_as_uid=42)
+
+    def test_unsubstituted_marker_on_pinned_run_refused(self, fennek_env):
+        fennek_env.setenv("FENNEK", "${FENNEK}")
+        with pytest.raises(ValueError, match="FENNEK was not substituted"):
+            load_config()
+
+    def test_fennek_is_stdio_only(self, fennek_env):
+        fennek_env.setenv("ODOO_MCP_TRANSPORT", "streamable-http")
+        with pytest.raises(ValueError, match="stdio"):
+            load_config()
+
+    @pytest.mark.parametrize("uid", [0, -3])
+    def test_direct_construction_refuses_non_positive_pin(self, uid):
+        with pytest.raises(ValueError, match="ODOO_ACT_AS_UID"):
+            OdooConfig(
+                url="http://localhost:8069",
+                api_key="k",
+                fennek=True,
+                act_as_uid=uid,
+                allowed_methods=frozenset(),
+            )

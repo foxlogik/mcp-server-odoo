@@ -54,6 +54,8 @@ def _make_handler(act_as_uid=None, major=17, rpc_result=None):
     def as_user(uid, model, method, args, kwargs):
         if method == "fields_get":
             return FIELDS
+        if method == "check_access_rights":
+            return True
         return as_user.result
 
     as_user.result = rpc_result if rpc_result is not None else []

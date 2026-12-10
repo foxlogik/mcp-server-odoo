@@ -101,7 +101,7 @@ class TestExceptionTail:
         assert len(sanitized) < 120
 
     def test_mappings_still_apply_to_the_tail(self):
-        dump = 'file, in dispatch_rpc\nValueError: Invalid field \'date\' in leaf'
+        dump = "file, in dispatch_rpc\nValueError: Invalid field 'date' in leaf"
         sanitized = ErrorSanitizer.sanitize_message(dump)
         assert "Invalid field 'date' in search criteria" == sanitized
 
@@ -209,7 +209,7 @@ class TestFieldUsageGuards:
             await handler._handle_search_tool(
                 "project.task", [["agent_lane_count", ">", 0]], None, 10, 0, None, user_id=7
             )
-        handler.connection.execute_kw_as_user.assert_called_once_with(
+        handler.connection.execute_kw_as_user.assert_called_with(
             7, "project.task", "fields_get", [], {}
         )
 
