@@ -80,9 +80,7 @@ def parse_fennek_flag(raw: Optional[str]) -> bool:
     """
     value = (raw or "").strip()
     if _is_unsubstituted(value):
-        raise ValueError(
-            f"FENNEK was not substituted ({value!r}); set it to 1, 0 or empty."
-        )
+        raise ValueError(f"FENNEK was not substituted ({value!r}); set it to 1, 0 or empty.")
     if not value or value == "0":
         return False
     if value == "1":

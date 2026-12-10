@@ -285,7 +285,9 @@ class TestFennekRegisteredTools:
         await app.call_tool("get_fields", {"model": "hr.employee"})
         with pytest.raises(Exception, match="Access denied"):
             await app.call_tool("get_fields", {"model": "hr.employee"})
-        fetches = [c for c in connection.execute_kw_as_user.call_args_list if c.args[2] == "fields_get"]
+        fetches = [
+            c for c in connection.execute_kw_as_user.call_args_list if c.args[2] == "fields_get"
+        ]
         assert len(fetches) == 1
 
     @pytest.mark.asyncio
@@ -325,9 +327,7 @@ class TestFennekRegisteredTools:
         connection.get_major_version.return_value = 17
         connection.execute_kw_as_user.return_value = [{"name": "Payroll", "__count": 1}]
         with pytest.raises(Exception, match="menu"):
-            await app.call_tool(
-                "aggregate_records", {"model": "ir.ui.menu", "groupby": ["name"]}
-            )
+            await app.call_tool("aggregate_records", {"model": "ir.ui.menu", "groupby": ["name"]})
         connection.execute_kw_as_user.assert_not_called()
 
     @pytest.mark.asyncio
@@ -452,12 +452,34 @@ class TestFennekSelfCheck:
 
 
 # Live check against a real Odoo with foxlogik_mcp_proxy installed. Reads only.
-# Set FENNEK_TEST_SENDER_UID to a restricted (non-admin) user, plus optionally
-# FENNEK_TEST_DENIED_MODEL (default ir.config_parameter), FENNEK_TEST_GROUPED_FIELD
-# ("model.field" hidden from that user by groups=) and FENNEK_TEST_DENIED_RECORD
-# ("model:id" a record rule hides from them), FENNEK_TEST_HIDDEN_MENU (id of a
-# menu assigned to a group the sender lacks).
+# FENNEK_TEST_SENDER_UID         a restricted (non-admin) user: the pinned sender.
+# FENNEK_TEST_PRIVILEGED_UID     a different user who holds what the sender lacks;
+#                                each case first proves that user sees the fixture,
+#                                then sends that uid to the pinned run's tools.
+# FENNEK_TEST_DENIED_MODEL       a model the sender may not read (default
+#                                ir.config_parameter).
+# FENNEK_TEST_GROUPED_FIELD      "model.field" hidden from the sender by groups=,
+#                                with a default value.
+# FENNEK_TEST_DENIED_RECORD      "model:id" a record rule hides from the sender.
+# FENNEK_TEST_VISIBLE_RECORD     "model:id" on the same model that the sender may read.
+# FENNEK_TEST_HIDDEN_MENU        id of a menu assigned to a group the sender lacks.
 _LIVE_SENDER = os.getenv("FENNEK_TEST_SENDER_UID", "")
+_LIVE_PRIVILEGED = os.getenv("FENNEK_TEST_PRIVILEGED_UID", "")
+_ACCESS_REFUSAL = r"(?i)not allowed to access|security restrictions|access denied|permission denied"
+
+
+def _live_target(name: str, sep: str):
+    target = os.getenv(name, "")
+    if sep not in target:
+        pytest.skip(f"{name} not set")
+    left, _, right = target.rpartition(sep) if sep == "." else target.partition(sep)
+    return left, right
+
+
+def _privileged_uid() -> int:
+    if not _LIVE_PRIVILEGED.isdigit() or _LIVE_PRIVILEGED == _LIVE_SENDER:
+        pytest.skip("FENNEK_TEST_PRIVILEGED_UID not set to a user other than the sender")
+    return int(_LIVE_PRIVILEGED)
 
 
 @pytest.mark.mcp
@@ -495,29 +517,53 @@ class TestFennekLiveSender:
         app, _, _ = live
         model = os.getenv("FENNEK_TEST_DENIED_MODEL", "ir.config_parameter")
         with pytest.raises(Exception, match="Access denied"):
-            await app.call_tool("get_fields", {"model": model, "user_id": 2})
+            await app.call_tool("get_fields", {"model": model, "user_id": _privileged_uid()})
 
     @pytest.mark.asyncio
     async def test_grouped_field_hidden(self, live):
-        target = os.getenv("FENNEK_TEST_GROUPED_FIELD", "")
-        if "." not in target:
-            pytest.skip("FENNEK_TEST_GROUPED_FIELD not set")
-        _, handler, _ = live
-        model, _, field = target.rpartition(".")
-        result = await handler._handle_get_fields_tool(model, None, user_id=int(_LIVE_SENDER))
+        model, field = _live_target("FENNEK_TEST_GROUPED_FIELD", ".")
+        privileged = _privileged_uid()
+        app, _, connection = live
+        # Control: the privileged user sees the field and its default.
+        assert field in connection.execute_kw_as_user(
+            privileged, model, "fields_get", [[field]], {"attributes": ["type"]}
+        )
+        assert field in connection.execute_kw_as_user(
+            privileged, model, "default_get", [[field]], {}
+        )
+        # The pinned run ignores the privileged uid and answers as the sender.
+        _, result = await app.call_tool("get_fields", {"model": model, "user_id": privileged})
+        assert result["user_scoped"] is True
+        assert result["fields"]  # the sender reads the model, just not this field
         assert field not in result["fields"]
 
     @pytest.mark.asyncio
     async def test_denied_record(self, live):
-        target = os.getenv("FENNEK_TEST_DENIED_RECORD", "")
-        if ":" not in target:
-            pytest.skip("FENNEK_TEST_DENIED_RECORD not set")
-        app, _, _ = live
-        model, _, record_id = target.partition(":")
-        with pytest.raises(Exception):  # noqa: B017 — Odoo's refusal text varies by rule
+        model, denied_id = _live_target("FENNEK_TEST_DENIED_RECORD", ":")
+        visible_model, visible_id = _live_target("FENNEK_TEST_VISIBLE_RECORD", ":")
+        assert visible_model == model, "the control record must be on the same model"
+        privileged = _privileged_uid()
+        app, _, connection = live
+        # Control: the record exists and the privileged user can read it.
+        rows = connection.execute_kw_as_user(
+            privileged, model, "read", [[int(denied_id)], ["id"]], {}
+        )
+        assert [r["id"] for r in rows] == [int(denied_id)]
+        # Control: the sender reads another record on the same model.
+        _, ok = await app.call_tool(
+            "get_record",
+            {"model": model, "record_id": int(visible_id), "fields": ["id"], "user_id": privileged},
+        )
+        assert ok["record"]["id"] == int(visible_id)
+        with pytest.raises(Exception, match=_ACCESS_REFUSAL):
             await app.call_tool(
                 "get_record",
-                {"model": model, "record_id": int(record_id), "fields": ["id"], "user_id": 2},
+                {
+                    "model": model,
+                    "record_id": int(denied_id),
+                    "fields": ["id"],
+                    "user_id": privileged,
+                },
             )
 
     @pytest.mark.asyncio
