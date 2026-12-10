@@ -165,6 +165,8 @@ class OdooToolHandler:
         self.config = config
         # Fennek: positive model-read checks already made, per (uid, model).
         self._sender_readable: set = set()
+        # Pinned runs: field types per (uid, model), for date formatting.
+        self._sender_field_types: Dict[tuple, Dict[str, Any]] = {}
 
         # Register tools. A Fennek run registers only FENNEK_TOOLS; the rest
         # never exist for it, so no argument or mode can reach them.
@@ -333,8 +335,18 @@ class OdooToolHandler:
         # First try to get field metadata
         fields_info = None
         try:
-            # Pinned runs read metadata as the sender, never the service account.
-            fields_info = self._fields_get_for(model, self.config.act_as_uid)
+            uid = self.config.act_as_uid
+            if uid is None:
+                fields_info = self.connection.fields_get(model)
+            else:
+                # Pinned runs read field types as the sender, never the service
+                # account; once per model, not once per formatted record.
+                key = (uid, model)
+                if key not in self._sender_field_types:
+                    self._sender_field_types[key] = self._fields_get_for(
+                        model, uid, attributes=["type"]
+                    )
+                fields_info = self._sender_field_types[key]
         except Exception:
             # Field metadata unavailable, will use fallback detection
             pass

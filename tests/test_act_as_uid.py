@@ -218,6 +218,33 @@ class TestFennekRegisteredTools:
         connection.fields_get.assert_not_called()  # date formatting reads as the sender too
 
     @pytest.mark.asyncio
+    async def test_search_fetches_sender_field_types_once(self):
+        app, _, connection = _fennek_server()
+
+        def as_user(uid, model, method, args, kwargs):
+            return {
+                "search_count": 50,
+                "search": list(range(1, 51)),
+                "read": [{"id": i, "create_date": "2026-01-01 10:00:00"} for i in range(1, 51)],
+                "check_access_rights": True,
+            }.get(method, {"create_date": {"type": "datetime"}})
+
+        connection.execute_kw_as_user.side_effect = as_user
+        await app.call_tool(
+            "search_records", {"model": "res.partner", "fields": ["create_date"], "limit": 50}
+        )
+        await app.call_tool(
+            "search_records", {"model": "res.partner", "fields": ["create_date"], "limit": 50}
+        )
+        type_calls = [
+            c
+            for c in connection.execute_kw_as_user.call_args_list
+            if c.args[2] == "fields_get" and c.args[4] == {"attributes": ["type"]}
+        ]
+        assert len(type_calls) == 1
+        connection.fields_get.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_denied_record_surfaces_refusal_without_admin_fallback(self):
         app, _, connection = _fennek_server()
 
