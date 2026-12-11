@@ -6,12 +6,14 @@ Odoo MCP server via uvx or direct execution.
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import sys
 from typing import Optional
 
 from .config import load_config
+from .fennek_policy import FENNEK_POLICY_VERSION
 from .server import SERVER_VERSION, OdooMCPServer
 
 
@@ -43,6 +45,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                        read — read-only via vanilla XML-RPC (no module needed)
                        true — full read/write via vanilla XML-RPC
   ODOO_LOCALE        Locale for formatting (e.g. en_US, de_DE)
+  ODOO_ACT_AS_UID    Pin every call to this Odoo user id (end-user chat runs)
+  ODOO_ALLOWED_METHODS JSON list of "model.method" call_method may run ([] = none)
+  FENNEK             1 = Fennek run: needs the two above, read tools only
 
 Optional environment variables:
   ODOO_MCP_LOG_LEVEL       Log level: DEBUG, INFO, WARNING, ERROR (default: INFO)
@@ -84,8 +89,18 @@ For more information, visit: https://github.com/ivnvxd/mcp-server-odoo""",
         help="Server port for HTTP transports (default: 8000)",
     )
 
+    parser.add_argument(
+        "--fennek-self-check",
+        action="store_true",
+        help="Print the Fennek policy version this build enforces as JSON and exit",
+    )
+
     # Parse arguments
     args = parser.parse_args(argv)
+
+    if args.fennek_self_check:
+        print(json.dumps({"fennek_policy": FENNEK_POLICY_VERSION}))
+        return 0
 
     try:
         # Override environment variables with CLI arguments
