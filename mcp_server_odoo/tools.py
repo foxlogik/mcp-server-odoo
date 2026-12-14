@@ -79,7 +79,52 @@ METHOD_CALL_ALLOWLIST: Dict[str, set] = {
         "fennek_show_me",
         "fennek_log_lookup",
     },
+    # CMS tools for agents (Foxlogik module foxlogik_cms_ai_tools, task 6412 AX1).
+    # Reads return readiness, blockers, sheets, punch, look-ahead and tags as the
+    # user sees them. Writes never happen directly: cms_agent_propose stores a
+    # dry-run proposal and only the person it acts for commits it.
+    "cms.agent.tools": {
+        "cms_agent_projects",
+        "cms_agent_readiness",
+        "cms_agent_blockers",
+        "cms_agent_sheet_status",
+        "cms_agent_punch_list",
+        "cms_agent_lookahead",
+        "cms_agent_tag_lookup",
+        "cms_agent_propose",
+        "cms_agent_commit",
+        "cms_agent_cancel",
+    },
+    # Project cost / revenue summary (foxlogik_cms_ai_tools), with the asking
+    # user's Cost Visible / Margin Visible rights.
+    "res.users": {
+        "mcp_project_financials",
+        # Drawing tags and boundaries (foxlogik_eng_doc_control_links and
+        # foxlogik_eng_doc_control_boundary, task 6412 lane A2), run as the user.
+        "mcp_read_drawing_tags",
+        "mcp_classify_tags",
+        "mcp_tag_review_summary",
+        "mcp_request_read",
+        "mcp_env",
+        "mcp_system_tags_in_boundary",
+    },
 }
+
+# (model, method) pairs that act for a person and therefore need one: without a
+# user_id (or a pinned session) call_method would run them as the service
+# account, an administrator, and widen what the agent sees and changes.
+USER_SCOPED_METHOD_MODELS = frozenset({"cms.agent.tools"})
+USER_SCOPED_METHOD_PAIRS = frozenset(
+    {
+        ("res.users", "mcp_project_financials"),
+        ("res.users", "mcp_read_drawing_tags"),
+        ("res.users", "mcp_classify_tags"),
+        ("res.users", "mcp_tag_review_summary"),
+        ("res.users", "mcp_request_read"),
+        ("res.users", "mcp_env"),
+        ("res.users", "mcp_system_tags_in_boundary"),
+    }
+)
 
 # Minimum model operation each allowlisted method requires, for access-control
 # validation (the model must be MCP-enabled for this operation). Defaults to
@@ -90,6 +135,12 @@ METHOD_REQUIRED_OPERATION: Dict[tuple, str] = {
     ("bpm.process", "create_draft_process_from_spec"): "create",
     # Writes the lookup log row, so it needs write, never just read.
     ("ir.ui.menu", "fennek_log_lookup"): "write",
+    # Propose, commit and cancel only need the tools model enabled for read:
+    # the real write check runs in Odoo, as the user, on the punch items and
+    # check sheets themselves.
+    ("cms.agent.tools", "cms_agent_propose"): "read",
+    ("cms.agent.tools", "cms_agent_commit"): "read",
+    ("cms.agent.tools", "cms_agent_cancel"): "read",
 }
 
 # Compact default attribute set for get_fields — full fields_get output is very
@@ -1034,6 +1085,29 @@ class OdooToolHandler:
                 - bpm.process.get_builder_reference(model_name)
                 - bpm.process.validate_bpmn_xml(xml_str, model_name=None)
                 - bpm.process.create_draft_process_from_spec(spec)
+                - ir.ui.menu.fennek_find / fennek_describe_screen /
+                  fennek_show_me / fennek_log_lookup
+                - cms.agent.tools (needs user_id; runs as that user):
+                  cms_agent_projects(query=None, limit=50, offset=0)
+                  cms_agent_readiness(project, system=None)
+                  cms_agent_blockers(project, system=None, level=None, limit=50)
+                  cms_agent_sheet_status(project, system=None, tag=None, state=None,
+                      limit=50, offset=0)
+                  cms_agent_punch_list(project, system=None, tag=None, category=None,
+                      state=None, contractor=None, limit=50, offset=0)
+                  cms_agent_lookahead(project, weeks=4)
+                  cms_agent_tag_lookup(project, query)
+                  cms_agent_propose(kind, project, items) -> a proposal to show the
+                      person (nothing is changed); kind is punch_create,
+                      punch_update, punch_transition (raise, start_work, clear) or
+                      sheet_assign
+                  cms_agent_commit(proposal_id) — only after the person said yes
+                  cms_agent_cancel(proposal_id)
+                - res.users.mcp_project_financials(project_ref, side='cost')
+                  (needs user_id)
+                - res.users drawing-tag helpers (need user_id):
+                  mcp_read_drawing_tags, mcp_classify_tags, mcp_tag_review_summary,
+                  mcp_request_read, mcp_env, mcp_system_tags_in_boundary
 
             Args:
                 model: The Odoo model name (e.g. 'bpm.process').
@@ -2240,6 +2314,15 @@ class OdooToolHandler:
                 granted = self.config.allowed_methods
                 if granted is not None and pair not in granted:
                     raise ValidationError(f"{model}.{method} is not granted for this run.")
+
+                # Person-scoped tools never run as the service account.
+                if user_id is None and (
+                    model in USER_SCOPED_METHOD_MODELS or pair in USER_SCOPED_METHOD_PAIRS
+                ):
+                    raise ValidationError(
+                        f"{model}.{method} acts for a person: pass user_id "
+                        "(the Odoo user the agent works for)."
+                    )
 
                 # Access control — the model must be MCP-enabled for the operation
                 # this method implies (read for inspectors, create for the builder).
