@@ -24,14 +24,26 @@ FENNEK_POLICY_VERSION = 1
 MethodPair = Tuple[str, str]
 
 # The most a Fennek run can ever call through call_method, whatever its
-# ODOO_ALLOWED_METHODS lists: the find-it helpers on menus. Every helper runs
-# as the sender and only returns menus that person can see.
+# ODOO_ALLOWED_METHODS lists: the find-it helpers on menus and the CMS reads
+# and dry-run proposal. Every helper runs as the sender and only returns what
+# that person can see.
 FENNEK_METHOD_CEILING: FrozenSet[MethodPair] = frozenset(
     {
         ("ir.ui.menu", "fennek_find"),
         ("ir.ui.menu", "fennek_describe_screen"),
         ("ir.ui.menu", "fennek_show_me"),
         ("ir.ui.menu", "fennek_log_lookup"),
+        # CMS reads and the dry-run proposal (foxlogik_cms_ai_tools). Never
+        # cms_agent_commit or cms_agent_cancel: the person confirms the card in
+        # the app, which commits as them. Fennek itself never commits.
+        ("cms.agent.tools", "cms_agent_projects"),
+        ("cms.agent.tools", "cms_agent_readiness"),
+        ("cms.agent.tools", "cms_agent_blockers"),
+        ("cms.agent.tools", "cms_agent_sheet_status"),
+        ("cms.agent.tools", "cms_agent_punch_list"),
+        ("cms.agent.tools", "cms_agent_lookahead"),
+        ("cms.agent.tools", "cms_agent_tag_lookup"),
+        ("cms.agent.tools", "cms_agent_propose"),
     }
 )
 
