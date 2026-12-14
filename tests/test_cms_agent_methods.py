@@ -9,6 +9,7 @@ from mcp_server_odoo.fennek_policy import FENNEK_METHOD_CEILING
 from mcp_server_odoo.tools import (
     METHOD_CALL_ALLOWLIST,
     METHOD_REQUIRED_OPERATION,
+    USER_SCOPED_METHOD_MODELS,
     USER_SCOPED_METHOD_PAIRS,
     OdooToolHandler,
 )
@@ -104,3 +105,12 @@ class TestCmsAgentCallMethod:
                 "cms.agent.tools", "cms_agent_commit", [3], None, user_id=9
             )
         conn.execute_kw_as_user.assert_not_called()
+
+
+def test_lane_a1_tag_review_methods_write_need_a_user_and_stay_out_of_fennek():
+    methods = {"dc_accept_one", "dc_accept_many", "dc_reject"}
+    assert METHOD_CALL_ALLOWLIST["dc.tag.candidate"] == methods
+    for method in methods:
+        assert METHOD_REQUIRED_OPERATION[("dc.tag.candidate", method)] == "write"
+        assert ("dc.tag.candidate", method) not in FENNEK_METHOD_CEILING
+    assert "dc.tag.candidate" in USER_SCOPED_METHOD_MODELS

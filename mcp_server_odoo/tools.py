@@ -97,6 +97,15 @@ METHOD_CALL_ALLOWLIST: Dict[str, set] = {
     },
     # Project cost / revenue summary (foxlogik_cms_ai_tools), with the asking
     # user's Cost Visible / Margin Visible rights.
+    # Tag review (foxlogik_eng_doc_control_links, task 6412 lane A1). They
+    # write: an agent calls them only after the person confirmed, and Odoo
+    # checks that the person is the project's tag reviewer or an engineering
+    # manager. Not in the Fennek ceiling: Fennek uses the in-app card.
+    "dc.tag.candidate": {
+        "dc_accept_one",
+        "dc_accept_many",
+        "dc_reject",
+    },
     "res.users": {
         "mcp_project_financials",
         # Drawing tags and boundaries (foxlogik_eng_doc_control_links and
@@ -113,7 +122,7 @@ METHOD_CALL_ALLOWLIST: Dict[str, set] = {
 # (model, method) pairs that act for a person and therefore need one: without a
 # user_id (or a pinned session) call_method would run them as the service
 # account, an administrator, and widen what the agent sees and changes.
-USER_SCOPED_METHOD_MODELS = frozenset({"cms.agent.tools"})
+USER_SCOPED_METHOD_MODELS = frozenset({"cms.agent.tools", "dc.tag.candidate"})
 USER_SCOPED_METHOD_PAIRS = frozenset(
     {
         ("res.users", "mcp_project_financials"),
@@ -141,6 +150,9 @@ METHOD_REQUIRED_OPERATION: Dict[tuple, str] = {
     ("cms.agent.tools", "cms_agent_propose"): "read",
     ("cms.agent.tools", "cms_agent_commit"): "read",
     ("cms.agent.tools", "cms_agent_cancel"): "read",
+    ("dc.tag.candidate", "dc_accept_one"): "write",
+    ("dc.tag.candidate", "dc_accept_many"): "write",
+    ("dc.tag.candidate", "dc_reject"): "write",
 }
 
 # Compact default attribute set for get_fields — full fields_get output is very
@@ -1105,6 +1117,9 @@ class OdooToolHandler:
                   cms_agent_cancel(proposal_id)
                 - res.users.mcp_project_financials(project_ref, side='cost')
                   (needs user_id)
+                - dc.tag.candidate (needs user_id; only after the person said yes):
+                  dc_accept_one([id], {res_model, sow_class_id, system_id, description}),
+                  dc_accept_many(ids), dc_reject([id])
                 - res.users drawing-tag helpers (need user_id):
                   mcp_read_drawing_tags, mcp_classify_tags, mcp_tag_review_summary,
                   mcp_request_read, mcp_env, mcp_system_tags_in_boundary
