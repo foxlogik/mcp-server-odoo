@@ -642,6 +642,11 @@ Call an **allowlisted** bespoke model method (for logic that is not plain CRUD).
   - `bpm.process.get_builder_reference(model_name)`
   - `bpm.process.validate_bpmn_xml(xml_str, model_name=None)`
   - `bpm.process.create_draft_process_from_spec(spec)`
+  - `gap.agent.tools.gap_agent_kinds()`
+  - `gap.agent.tools.gap_agent_search(kind, query=None, project_id=None, limit=50, offset=0)`
+  - `gap.agent.tools.gap_agent_get(kind, record_id)`
+  - `gap.agent.tools.gap_agent_why_stopped(model, record_id, step)`
+  - `gap.agent.tools.gap_agent_defaults_for(child_model, parent_model, parent_id)`
 
 To expose another method, add its `(model, method)` to `METHOD_CALL_ALLOWLIST` (and an entry in
 `METHOD_REQUIRED_OPERATION` for the access-control operation it needs).
