@@ -215,6 +215,34 @@ class TestCallMethodRunPolicy:
         connection.execute_kw_as_user.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_gap_agent_tools_are_read_as_the_user(self):
+        handler, connection, access = self._handler()
+        await handler._handle_call_method_tool(
+            "gap.agent.tools", "gap_agent_get", ["bid", 5], None, user_id=7
+        )
+        connection.execute_kw_as_user.assert_called_once_with(
+            7, "gap.agent.tools", "gap_agent_get", ["bid", 5], {}
+        )
+        access.validate_model_access.assert_called_once_with("gap.agent.tools", "read")
+
+    @pytest.mark.asyncio
+    async def test_gap_agent_list_has_no_other_method(self):
+        handler, connection, _ = self._handler()
+        for method in ("create", "write", "_gap_agent_kinds", "gap_agent_approve"):
+            with pytest.raises(ValidationError, match="not callable"):
+                await handler._handle_call_method_tool("gap.agent.tools", method, [], None)
+        connection.execute_kw.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_gap_agent_tools_stay_outside_the_fennek_ceiling(self):
+        handler, connection, _ = self._fennek({("gap.agent.tools", "gap_agent_get")})
+        with pytest.raises(ValidationError, match="not available in this chat"):
+            await handler._handle_call_method_tool(
+                "gap.agent.tools", "gap_agent_get", ["bid", 5], None, user_id=42
+            )
+        connection.execute_kw_as_user.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_grant_cannot_extend_the_server_allowlist(self):
         handler, connection, _ = self._fennek({("res.users", "write")})
         with pytest.raises(ValidationError, match="not callable"):

@@ -79,6 +79,18 @@ METHOD_CALL_ALLOWLIST: Dict[str, set] = {
         "fennek_show_me",
         "fennek_log_lookup",
     },
+    # Reading tools on field and office records (Foxlogik module
+    # foxlogik_gap_agent_tools). They read as the calling user and change
+    # nothing; bid prices stay closed until bids are due. Not in
+    # FENNEK_METHOD_CEILING: a Fennek run is refused them until that policy
+    # is widened on purpose.
+    "gap.agent.tools": {
+        "gap_agent_kinds",
+        "gap_agent_search",
+        "gap_agent_get",
+        "gap_agent_why_stopped",
+        "gap_agent_defaults_for",
+    },
 }
 
 # Minimum model operation each allowlisted method requires, for access-control
